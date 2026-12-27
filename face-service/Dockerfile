@@ -37,6 +37,6 @@ RUN mkdir -p /app/data
 # downloading 107MB over the network, preventing a RAM spike on Render.
 RUN python -c "from facenet_pytorch import InceptionResnetV1; InceptionResnetV1(pretrained='vggface2'); print('FaceNet weights cached.')"
 
-EXPOSE 8000
+EXPOSE 8001
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8001}"]

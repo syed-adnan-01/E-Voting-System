@@ -1,6 +1,6 @@
 /**
  * PQ-ZKVote Admin Panel — Face Authentication & Webcam Helper
- * Handles camera streaming, frame capture, anti-spoof dual frames, and API calls.
+ * Handles camera streaming, frame capture, anti-spoof burst/dual frames, and API calls.
  */
 
 const FaceUI = (() => {
@@ -13,7 +13,7 @@ const FaceUI = (() => {
      */
     async function startWebcam(videoEl) {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            throw new Error("Webcam access is not supported by your browser");
+            throw new Error("Webcam access is not supported by your browser (requires localhost or HTTPS)");
         }
 
         // Stop any existing stream first
@@ -81,7 +81,7 @@ const FaceUI = (() => {
         // Draw frame without mirroring so face recognition coordinates match standard orientation
         ctx.drawImage(videoEl, 0, 0, width, height);
 
-        return canvas.toDataURL("image/jpeg", 0.92);
+        return canvas.toDataURL("image/jpeg", 0.88);
     }
 
     /**
@@ -99,13 +99,38 @@ const FaceUI = (() => {
      * @returns {Promise<{ image: string, prev_image: string }>}
      */
     async function captureDualFrames(videoEl, intervalMs = 280) {
-        // Frame 1: prev_image
         const prev_image = captureFrame(videoEl);
         await sleep(intervalMs);
-        // Frame 2: current frame
         const image = captureFrame(videoEl);
 
         return { image, prev_image };
+    }
+
+    /**
+     * Capture a short live verification burst (~1.4s) so the user has a natural
+     * window to blink once for eye-blink anti-spoofing.
+     * @param {HTMLVideoElement} videoEl
+     * @param {number} [count=6]
+     * @param {number} [intervalMs=280]
+     * @param {function} [onProgress]
+     * @returns {Promise<{ image: string, prev_image: string, frames: string[] }>}
+     */
+    async function captureVerificationBurst(videoEl, count = 6, intervalMs = 280, onProgress = null) {
+        const frames = [];
+        for (let i = 0; i < count; i++) {
+            if (onProgress) {
+                onProgress(i + 1, count);
+            }
+            frames.push(captureFrame(videoEl));
+            if (i < count - 1) {
+                await sleep(intervalMs);
+            }
+        }
+        return {
+            prev_image: frames[0],
+            image: frames[frames.length - 1],
+            frames
+        };
     }
 
     /**
@@ -141,20 +166,36 @@ const FaceUI = (() => {
      * @param {string} apiBase
      */
     async function checkProfile(apiBase) {
-        const res = await fetch(`${apiBase}/admin/face/profile`);
-        return await res.json();
+        try {
+            const res = await fetch(`${apiBase}/admin/face/profile`);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                return {
+                    enrolled: false,
+                    offline: data.offline !== undefined ? data.offline : res.status >= 500,
+                    error: data.error || `HTTP ${res.status}`
+                };
+            }
+            return data;
+        } catch (err) {
+            return {
+                enrolled: false,
+                offline: true,
+                error: "Unable to reach Registrar/Face service: " + err.message
+            };
+        }
     }
 
     /**
      * Verify admin face against enrolled profile
      * @param {string} apiBase
-     * @param {{ token: string, image: string, prev_image?: string }} params
+     * @param {{ token: string, image: string, prev_image?: string, frames?: string[] }} params
      */
-    async function verifyAdmin(apiBase, { token, image, prev_image }) {
+    async function verifyAdmin(apiBase, { token, image, prev_image, frames }) {
         const res = await fetch(`${apiBase}/admin/face/verify`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token, image, prev_image })
+            body: JSON.stringify({ token, image, prev_image, frames })
         });
         return await res.json();
     }
@@ -208,9 +249,9 @@ const FaceUI = (() => {
      * Verify voter face during admin approval review
      * @param {string} apiBase
      * @param {string} adminToken
-     * @param {{ faceId: string, image: string, prevImage?: string }} params
+     * @param {{ faceId: string, image: string, prevImage?: string, frames?: string[] }} params
      */
-    async function verifyVoter(apiBase, adminToken, { faceId, image, prevImage }) {
+    async function verifyVoter(apiBase, adminToken, { faceId, image, prevImage, frames }) {
         const res = await fetch(`${apiBase}/admin/voter-face/verify`, {
             method: "POST",
             headers: {
@@ -220,7 +261,8 @@ const FaceUI = (() => {
             body: JSON.stringify({
                 face_id: faceId,
                 image,
-                prev_image: prevImage
+                prev_image: prevImage,
+                frames
             })
         });
         return await res.json();
@@ -231,6 +273,7 @@ const FaceUI = (() => {
         stopWebcam,
         captureFrame,
         captureDualFrames,
+        captureVerificationBurst,
         captureEnrollmentBurst,
         checkProfile,
         verifyAdmin,

@@ -21,5 +21,5 @@ venv/bin/pip install -r requirements.txt --quiet
 echo "📦 Step 2/2 — Installing facenet-pytorch (no-deps)..."
 venv/bin/pip install facenet-pytorch==2.6.0 --no-deps --quiet
 
-echo "🚀 Starting PQ-ZKVote Face Service on http://localhost:8000"
-venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+echo "🚀 Starting PQ-ZKVote Face Service on http://localhost:8001"
+venv/bin/uvicorn main:app --host 0.0.0.0 --port 8001 --reload

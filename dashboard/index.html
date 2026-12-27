@@ -85,7 +85,7 @@
                 <h3>👑 Admin Authentication</h3>
                 <button class="modal-close" onclick="closeAdminModal()">✕</button>
             </div>
-            <p class="modal-desc">Enter administrator authentication token to access the election management console.</p>
+            <p class="modal-desc">Step 1 of 2: Enter administrator master token, then proceed to live facial recognition on the Admin Console.</p>
 
             <form id="formAdminAuth">
                 <div class="form-group">
@@ -93,7 +93,7 @@
                     <input type="password" id="adminTokenInput" class="form-control" placeholder="Enter admin-secret-token" required value="admin-secret-token">
                 </div>
                 <div id="adminAuthError" class="alert alert-danger hidden">Invalid admin token. Access denied.</div>
-                <button type="submit" class="btn btn-gradient btn-block">Authenticate & Continue →</button>
+                <button type="submit" class="btn btn-gradient btn-block">Verify Token & Proceed to Face 2FA →</button>
             </form>
         </div>
     </div>
@@ -101,7 +101,7 @@
     <script>
         const REGISTRAR_URL = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") && window.location.port !== "5000" ? "http://localhost:4000" : window.location.origin;
         const TALLY_URL = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") && window.location.port !== "5000" ? "http://localhost:4002" : window.location.origin;
-        const ANOMALY_URL = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") && window.location.port !== "5000" ? "http://localhost:8000" : window.location.origin;
+        const ANOMALY_URL = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") ? "http://localhost:8000" : window.location.origin;
 
         document.addEventListener("DOMContentLoaded", async () => {
             await checkServiceHealth();
@@ -148,19 +148,17 @@
                 });
                 const data = await res.json();
                 if (data.success) {
-                    sessionStorage.setItem("pq_admin_token", token);
+                    sessionStorage.setItem("pq_admin_temp_token", token);
+                    sessionStorage.removeItem("pq_admin_token");
+                    sessionStorage.removeItem("pq_admin_face_verified");
                     window.location.href = "admin.html";
                 } else {
+                    errDiv.textContent = data.error || "Invalid admin token. Access denied.";
                     errDiv.classList.remove("hidden");
                 }
             } catch (err) {
-                // Fallback for dev mode
-                if (token === "admin-secret-token") {
-                    sessionStorage.setItem("pq_admin_token", token);
-                    window.location.href = "admin.html";
-                } else {
-                    errDiv.classList.remove("hidden");
-                }
+                errDiv.textContent = "Unable to connect to authentication server.";
+                errDiv.classList.remove("hidden");
             }
         });
     </script>

@@ -11,7 +11,7 @@ const PORT = process.env.PORT || 4000;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "admin-secret-token";
 
 // Face Recognition Service Configuration
-const FACE_SERVICE_URL = process.env.FACE_SERVICE_URL || "http://localhost:8000";
+const FACE_SERVICE_URL = process.env.FACE_SERVICE_URL || "http://localhost:8001";
 const FACE_SERVICE_SECRET = process.env.FACE_SERVICE_SECRET || "pqzkvote_face_service_secret_2026";
 const ADMIN_FACE_ID = "admin-main";
 
@@ -218,6 +218,7 @@ app.get("/admin/face/profile", async (req, res) => {
             const errData = await response.json().catch(() => ({}));
             return res.status(response.status).json({
                 enrolled: false,
+                offline: response.status >= 500,
                 error: errData.detail || "Failed to query face service"
             });
         }
@@ -241,11 +242,11 @@ app.get("/admin/face/profile", async (req, res) => {
 // POST /admin/face/verify — Verify admin face biometric (1:1 matching with liveness)
 app.post("/admin/face/verify", async (req, res) => {
     try {
-        const { token, image, prev_image } = req.body;
+        const { token, image, prev_image, frames } = req.body;
         if (token !== ADMIN_TOKEN) {
             return res.status(401).json({ success: false, error: "Invalid admin token" });
         }
-        if (!image) {
+        if (!image && (!Array.isArray(frames) || frames.length === 0)) {
             return res.status(400).json({ success: false, error: "Face image is required" });
         }
 
@@ -256,8 +257,9 @@ app.post("/admin/face/verify", async (req, res) => {
                 "X-Internal-Secret": FACE_SERVICE_SECRET
             },
             body: JSON.stringify({
-                image,
-                prev_image: prev_image || undefined
+                image: image || undefined,
+                prev_image: prev_image || undefined,
+                frames: Array.isArray(frames) && frames.length > 0 ? frames : undefined
             })
         });
 
@@ -433,11 +435,11 @@ app.get("/voter-face/profile/:face_id", async (req, res) => {
 // POST /admin/voter-face/verify — Verify voter face against enrolled profile during admin approval (Admin)
 app.post("/admin/voter-face/verify", requireAdmin, async (req, res) => {
     try {
-        const { face_id, image, prev_image } = req.body;
+        const { face_id, image, prev_image, frames } = req.body;
         if (!face_id) {
             return res.status(400).json({ success: false, error: "Missing voter face_id" });
         }
-        if (!image) {
+        if (!image && (!Array.isArray(frames) || frames.length === 0)) {
             return res.status(400).json({ success: false, error: "Live face image required for verification" });
         }
 
@@ -448,8 +450,9 @@ app.post("/admin/voter-face/verify", requireAdmin, async (req, res) => {
                 "X-Internal-Secret": FACE_SERVICE_SECRET
             },
             body: JSON.stringify({
-                image,
-                prev_image: prev_image || undefined
+                image: image || undefined,
+                prev_image: prev_image || undefined,
+                frames: Array.isArray(frames) && frames.length > 0 ? frames : undefined
             })
         });
 

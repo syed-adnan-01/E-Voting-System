@@ -1,35 +1,399 @@
 /* ==========================================================================
    PQ-ZKVote — Dedicated Admin Console Controller (admin.js)
+   Enforces 2FA (Master Security Token + Live Facial Recognition)
    ========================================================================== */
 
-const REGISTRAR_URL = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") && window.location.port !== "5000" ? "http://localhost:4000" : window.location.origin;
-const TALLY_URL = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") && window.location.port !== "5000" ? "http://localhost:4002" : window.location.origin;
-let ADMIN_TOKEN = sessionStorage.getItem("pq_admin_token") || "admin-secret-token";
+const REGISTRAR_URL = (window.location.protocol === "file:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") && window.location.port !== "5000"
+    ? "http://localhost:4000"
+    : window.location.origin;
+const TALLY_URL = (window.location.protocol === "file:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") && window.location.port !== "5000"
+    ? "http://localhost:4002"
+    : window.location.origin;
+
+let ADMIN_TOKEN = sessionStorage.getItem("pq_admin_token") || "";
+let tempAdminToken = sessionStorage.getItem("pq_admin_temp_token") || "";
 let currentElectionId = "1";
 let electionsMap = {};
+let dashboardPollTimer = null;
+
+// DOM Elements — Auth Gate
+const authSection = document.getElementById("authSection");
+const dashboardSection = document.getElementById("dashboardSection");
+const tokenStep = document.getElementById("tokenStep");
+const faceVerifyStep = document.getElementById("faceVerifyStep");
+const faceEnrollStep = document.getElementById("faceEnrollStep");
+
+const adminTokenInput = document.getElementById("adminTokenInput");
+const tokenFeedback = document.getElementById("tokenFeedback");
+const btnTokenContinue = document.getElementById("btnTokenContinue");
+const faceAuthTag = document.getElementById("faceAuthTag");
+const btnLogoutAdmin = document.getElementById("btnLogoutAdmin");
+
+// Face Verification Elements
+const adminVerifyCam = document.getElementById("adminVerifyCam");
+const verifyCameraBox = document.getElementById("verifyCameraBox");
+const faceVerifyFeedback = document.getElementById("faceVerifyFeedback");
+const btnScanFace = document.getElementById("btnScanFace");
+const btnBackToToken = document.getElementById("btnBackToToken");
+
+// Face Enrollment Elements
+const adminEnrollCam = document.getElementById("adminEnrollCam");
+const enrollCameraBox = document.getElementById("enrollCameraBox");
+const faceEnrollFeedback = document.getElementById("faceEnrollFeedback");
+const enrollProgressBar = document.getElementById("enrollProgressBar");
+const enrollProgressText = document.getElementById("enrollProgressText");
+const btnStartEnroll = document.getElementById("btnStartEnroll");
+const btnEnrollBackToToken = document.getElementById("btnEnrollBackToToken");
+
+// Dashboard Biometric Card Elements
+const adminFaceBadge = document.getElementById("adminFaceBadge");
+const btnReEnrollAdminFace = document.getElementById("btnReEnrollAdminFace");
+const btnResetAdminFace = document.getElementById("btnResetAdminFace");
+
+// ---------------------------------------------------------------------------
+// Initialization
+// ---------------------------------------------------------------------------
 
 document.addEventListener("DOMContentLoaded", async () => {
-    checkAdminAuthentication();
-    await loadAdminData();
     setupEventListeners();
 
-    // Auto refresh pending registration queue every 3 seconds
-    setInterval(loadAdminData, 3000);
+    const isFaceVerified = sessionStorage.getItem("pq_admin_face_verified") === "true";
+    if (ADMIN_TOKEN && isFaceVerified) {
+        await enterDashboard();
+    } else if (tempAdminToken) {
+        // Came from Landing Gateway modal after Step 1 token verification
+        showAuthGate();
+        await routeAfterTokenCheck(tempAdminToken);
+    } else {
+        showAuthGate();
+    }
 });
 
-function checkAdminAuthentication() {
-    if (!ADMIN_TOKEN) {
-        alert("Admin authentication required. Redirecting to landing page.");
-        window.location.href = "index.html";
+// ---------------------------------------------------------------------------
+// Multi-Factor Admin Authentication (Step 1: Token -> Step 2: Face)
+// ---------------------------------------------------------------------------
+
+async function verifyMasterTokenAndProceed() {
+    const inputToken = adminTokenInput.value.trim();
+    if (!inputToken) {
+        setFeedback(tokenFeedback, "error", "Please enter the administrator master security token.");
+        tokenFeedback.classList.remove("hidden");
+        return;
+    }
+
+    tokenFeedback.classList.add("hidden");
+    btnTokenContinue.disabled = true;
+    btnTokenContinue.textContent = "Verifying token & biometric service...";
+
+    try {
+        const res = await fetch(`${REGISTRAR_URL}/admin/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: inputToken })
+        });
+        const data = await res.json();
+
+        if (!res.ok || !data.success) {
+            setFeedback(tokenFeedback, "error", "❌ Authentication failed: " + (data.error || "Invalid admin token."));
+            tokenFeedback.classList.remove("hidden");
+            return;
+        }
+
+        tempAdminToken = inputToken;
+        sessionStorage.setItem("pq_admin_temp_token", tempAdminToken);
+        await routeAfterTokenCheck(tempAdminToken);
+    } catch (err) {
+        setFeedback(tokenFeedback, "error", "⚠️ Server connection error: " + err.message);
+        tokenFeedback.classList.remove("hidden");
+    } finally {
+        btnTokenContinue.disabled = false;
+        btnTokenContinue.textContent = "Continue to Face Verification →";
     }
 }
 
-function logoutAdmin() {
-    sessionStorage.removeItem("pq_admin_token");
-    window.location.href = "index.html";
+async function routeAfterTokenCheck(validToken) {
+    tempAdminToken = validToken;
+    const profileData = await FaceUI.checkProfile(REGISTRAR_URL);
+
+    if (profileData.offline) {
+        showTokenStep();
+        setFeedback(
+            tokenFeedback,
+            "error",
+            `⚠️ ${profileData.error || "Face recognition service is offline (port 8001). Start face-service or run npm start."}`
+        );
+        tokenFeedback.classList.remove("hidden");
+        return;
+    }
+
+    if (profileData.enrolled) {
+        await showFaceVerifyStep();
+    } else {
+        await showFaceEnrollStep();
+    }
 }
 
+function showAuthGate() {
+    stopPolling();
+    if (authSection) authSection.classList.remove("hidden");
+    if (dashboardSection) dashboardSection.classList.add("hidden");
+    if (faceAuthTag) faceAuthTag.classList.add("hidden");
+    if (btnLogoutAdmin) btnLogoutAdmin.classList.add("hidden");
+    showTokenStep();
+}
+
+function showTokenStep() {
+    FaceUI.stopWebcam(adminVerifyCam);
+    FaceUI.stopWebcam(adminEnrollCam);
+    if (verifyCameraBox) verifyCameraBox.classList.remove("active", "scanning");
+    if (enrollCameraBox) enrollCameraBox.classList.remove("active");
+
+    if (tokenStep) tokenStep.classList.remove("hidden");
+    if (faceVerifyStep) faceVerifyStep.classList.add("hidden");
+    if (faceEnrollStep) faceEnrollStep.classList.add("hidden");
+}
+
+async function showFaceVerifyStep() {
+    if (tokenStep) tokenStep.classList.add("hidden");
+    if (faceEnrollStep) faceEnrollStep.classList.add("hidden");
+    if (faceVerifyStep) faceVerifyStep.classList.remove("hidden");
+
+    setFeedback(faceVerifyFeedback, "info", "👁️ Align your face in the reticle and click Scan Face & Log In.");
+    btnScanFace.disabled = false;
+    btnScanFace.textContent = "📸 Scan Face & Log In";
+    verifyCameraBox.classList.remove("scanning");
+
+    try {
+        await FaceUI.startWebcam(adminVerifyCam);
+        verifyCameraBox.classList.add("active");
+    } catch (err) {
+        setFeedback(faceVerifyFeedback, "error", "⚠️ " + err.message);
+        btnScanFace.disabled = true;
+    }
+}
+
+async function showFaceEnrollStep() {
+    if (tokenStep) tokenStep.classList.add("hidden");
+    if (faceVerifyStep) faceVerifyStep.classList.add("hidden");
+    if (faceEnrollStep) faceEnrollStep.classList.remove("hidden");
+
+    enrollProgressBar.style.width = "0%";
+    enrollProgressText.textContent = "Ready to capture 5 face samples";
+    setFeedback(faceEnrollFeedback, "info", "💡 Ensure good lighting and look straight at the camera.");
+    btnStartEnroll.disabled = false;
+    btnStartEnroll.textContent = "📸 Start Face Capture (5 photos)";
+
+    try {
+        await FaceUI.startWebcam(adminEnrollCam);
+        enrollCameraBox.classList.add("active");
+    } catch (err) {
+        setFeedback(faceEnrollFeedback, "error", "⚠️ " + err.message);
+        btnStartEnroll.disabled = true;
+    }
+}
+
+async function executeAdminFaceScan() {
+    btnScanFace.disabled = true;
+    btnScanFace.textContent = "Scanning (Blink once)...";
+    verifyCameraBox.classList.add("scanning");
+    setFeedback(faceVerifyFeedback, "warning", "👁️ Blink naturally once during scan (capturing live burst)...");
+
+    try {
+        const { image, prev_image, frames } = await FaceUI.captureVerificationBurst(
+            adminVerifyCam,
+            6,
+            280,
+            (curr, total) => {
+                setFeedback(faceVerifyFeedback, "warning", `👁️ Blink naturally now — capturing frame ${curr} of ${total}...`);
+            }
+        );
+
+        setFeedback(faceVerifyFeedback, "info", "⚙️ Verifying liveness & matching 512-dim FaceNet embedding...");
+
+        const result = await FaceUI.verifyAdmin(REGISTRAR_URL, {
+            token: tempAdminToken,
+            image,
+            prev_image,
+            frames
+        });
+
+        verifyCameraBox.classList.remove("scanning");
+
+        if (result.matched) {
+            setFeedback(faceVerifyFeedback, "success", `✅ Face verified (${result.confidence}% match). Access granted!`);
+            ADMIN_TOKEN = tempAdminToken;
+            sessionStorage.setItem("pq_admin_token", ADMIN_TOKEN);
+            sessionStorage.setItem("pq_admin_face_verified", "true");
+            sessionStorage.removeItem("pq_admin_temp_token");
+            tempAdminToken = "";
+
+            setTimeout(async () => {
+                FaceUI.stopWebcam(adminVerifyCam);
+                await enterDashboard();
+            }, 650);
+        } else {
+            btnScanFace.disabled = false;
+            btnScanFace.textContent = "📸 Scan Face & Log In";
+            const errMsg = result.error || result.message || "Face not recognized. Please align in frame and blink naturally.";
+            setFeedback(faceVerifyFeedback, "error", `❌ ${errMsg}`);
+        }
+    } catch (err) {
+        verifyCameraBox.classList.remove("scanning");
+        btnScanFace.disabled = false;
+        btnScanFace.textContent = "📸 Scan Face & Log In";
+        setFeedback(faceVerifyFeedback, "error", `⚠️ Verification error: ${err.message}`);
+    }
+}
+
+async function executeAdminFaceEnroll() {
+    btnStartEnroll.disabled = true;
+    btnStartEnroll.textContent = "Capturing face frames...";
+    setFeedback(faceEnrollFeedback, "warning", "📸 Capturing 5 biometric samples... Please look straight at the camera.");
+
+    try {
+        const images = await FaceUI.captureEnrollmentBurst(
+            adminEnrollCam,
+            5,
+            700,
+            (current, total) => {
+                const pct = Math.round((current / total) * 100);
+                enrollProgressBar.style.width = `${pct}%`;
+                enrollProgressText.textContent = `Captured sample ${current} of ${total}`;
+            }
+        );
+
+        setFeedback(faceEnrollFeedback, "info", "⚙️ Computing 512-dim face embeddings and encrypting biometric store...");
+
+        const result = await FaceUI.enrollAdmin(REGISTRAR_URL, tempAdminToken, images);
+
+        if (result.success) {
+            setFeedback(faceEnrollFeedback, "success", "✅ Enrollment complete! Switching to live face verification...");
+            FaceUI.stopWebcam(adminEnrollCam);
+            setTimeout(() => {
+                showFaceVerifyStep();
+            }, 1100);
+        } else {
+            btnStartEnroll.disabled = false;
+            btnStartEnroll.textContent = "📸 Start Face Capture (5 photos)";
+            enrollProgressBar.style.width = "0%";
+            setFeedback(faceEnrollFeedback, "error", `❌ Enrollment rejected: ${result.error || "Quality/liveness criteria not met."}`);
+        }
+    } catch (err) {
+        btnStartEnroll.disabled = false;
+        btnStartEnroll.textContent = "📸 Start Face Capture (5 photos)";
+        enrollProgressBar.style.width = "0%";
+        setFeedback(faceEnrollFeedback, "error", `⚠️ Enrollment error: ${err.message}`);
+    }
+}
+
+async function enterDashboard() {
+    if (authSection) authSection.classList.add("hidden");
+    if (dashboardSection) dashboardSection.classList.remove("hidden");
+    if (faceAuthTag) faceAuthTag.classList.remove("hidden");
+    if (btnLogoutAdmin) btnLogoutAdmin.classList.remove("hidden");
+
+    await loadAdminData();
+    await checkAdminBiometricStatus();
+
+    stopPolling();
+    dashboardPollTimer = setInterval(loadAdminData, 3000);
+}
+
+function stopPolling() {
+    if (dashboardPollTimer) {
+        clearInterval(dashboardPollTimer);
+        dashboardPollTimer = null;
+    }
+}
+
+async function checkAdminBiometricStatus() {
+    if (!adminFaceBadge) return;
+    const data = await FaceUI.checkProfile(REGISTRAR_URL);
+    if (data.offline) {
+        adminFaceBadge.textContent = "Service Offline";
+        adminFaceBadge.className = "badge badge-danger";
+    } else if (data.enrolled) {
+        adminFaceBadge.textContent = `Enrolled (${data.embedding_count} vectors)`;
+        adminFaceBadge.className = "badge badge-emerald";
+    } else {
+        adminFaceBadge.textContent = "Not Enrolled";
+        adminFaceBadge.className = "badge badge-warning";
+    }
+}
+
+window.logoutAdmin = function() {
+    stopPolling();
+    FaceUI.stopWebcam(adminVerifyCam);
+    FaceUI.stopWebcam(adminEnrollCam);
+    FaceUI.stopWebcam(modalVoterCam);
+
+    sessionStorage.removeItem("pq_admin_token");
+    sessionStorage.removeItem("pq_admin_face_verified");
+    sessionStorage.removeItem("pq_admin_temp_token");
+    ADMIN_TOKEN = "";
+    tempAdminToken = "";
+    window.location.href = "index.html";
+};
+
 function setupEventListeners() {
+    if (btnTokenContinue) {
+        btnTokenContinue.addEventListener("click", verifyMasterTokenAndProceed);
+    }
+    if (adminTokenInput) {
+        adminTokenInput.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                verifyMasterTokenAndProceed();
+            }
+        });
+    }
+    if (btnBackToToken) {
+        btnBackToToken.addEventListener("click", () => {
+            sessionStorage.removeItem("pq_admin_temp_token");
+            tempAdminToken = "";
+            showTokenStep();
+        });
+    }
+    if (btnEnrollBackToToken) {
+        btnEnrollBackToToken.addEventListener("click", () => {
+            sessionStorage.removeItem("pq_admin_temp_token");
+            tempAdminToken = "";
+            showTokenStep();
+        });
+    }
+    if (btnScanFace) btnScanFace.addEventListener("click", executeAdminFaceScan);
+    if (btnStartEnroll) btnStartEnroll.addEventListener("click", executeAdminFaceEnroll);
+
+    if (btnReEnrollAdminFace) {
+        btnReEnrollAdminFace.addEventListener("click", async () => {
+            if (!confirm("Re-enrolling your face will replace existing biometric vectors and require live verification. Proceed?")) return;
+            stopPolling();
+            tempAdminToken = ADMIN_TOKEN;
+            sessionStorage.removeItem("pq_admin_face_verified");
+            if (dashboardSection) dashboardSection.classList.add("hidden");
+            if (authSection) authSection.classList.remove("hidden");
+            if (faceAuthTag) faceAuthTag.classList.add("hidden");
+            await showFaceEnrollStep();
+        });
+    }
+
+    if (btnResetAdminFace) {
+        btnResetAdminFace.addEventListener("click", async () => {
+            if (!confirm("Are you sure you want to delete the admin biometric profile? Next login will require one-time face enrollment.")) return;
+            try {
+                const res = await FaceUI.resetProfile(REGISTRAR_URL, ADMIN_TOKEN);
+                if (res.success) {
+                    alert("Admin face biometric profile deleted successfully.");
+                    await checkAdminBiometricStatus();
+                } else {
+                    alert("Failed to delete profile: " + (res.error || "Unknown error"));
+                }
+            } catch (err) {
+                alert("Error: " + err.message);
+            }
+        });
+    }
+
     document.getElementById("adminElectionSelect").addEventListener("change", async (e) => {
         currentElectionId = e.target.value;
         await loadAdminData();
@@ -39,6 +403,10 @@ function setupEventListeners() {
     document.getElementById("btnSyncMerkleRoot").addEventListener("click", handleSyncMerkleRoot);
     document.getElementById("btnCloseElection").addEventListener("click", handleCloseElection);
 }
+
+// ---------------------------------------------------------------------------
+// Dashboard Election & Registration Management
+// ---------------------------------------------------------------------------
 
 async function fetchElections() {
     try {
@@ -61,6 +429,8 @@ async function fetchElections() {
 }
 
 async function loadAdminData() {
+    if (!ADMIN_TOKEN) return;
+
     await fetchElections();
     const activeId = document.getElementById("adminElectionSelect").value || currentElectionId || "1";
 
@@ -182,9 +552,9 @@ function renderAdminRegistrations(regs) {
             <td><span class="badge badge-${r.status === 'approved' ? 'emerald' : r.status === 'rejected' ? 'danger' : 'warning'}">${r.status.toUpperCase()}</span></td>
             <td>
                 ${r.status === 'pending' ? `
-                    <button class="btn btn-sm btn-outline" onclick="openVoterFaceVerifyModal('${r.face_id || ''}', '${r.commitment}', '${escapeHtml(r.proof_of_identity)}')">🔍 Verify Face</button>
-                    <button class="btn btn-sm btn-success" onclick="approveReg('${r.commitment}')">Approve</button>
-                    <button class="btn btn-sm btn-danger" onclick="rejectReg('${r.commitment}')">Reject</button>
+                    <button class="btn btn-sm btn-outline" onclick="openVoterFaceVerifyModal('${escapeHtml(r.face_id || '')}', '${escapeHtml(r.commitment)}', '${escapeHtml(r.proof_of_identity)}')">🔍 Verify Face</button>
+                    <button class="btn btn-sm btn-success" onclick="approveReg('${escapeHtml(r.commitment)}')">Approve</button>
+                    <button class="btn btn-sm btn-danger" onclick="rejectReg('${escapeHtml(r.commitment)}')">Reject</button>
                 ` : `<span class="text-muted">—</span>`}
             </td>
         </tr>
@@ -250,43 +620,33 @@ window.openVoterFaceVerifyModal = async function(faceId, commitment, identity) {
     if (modalResultBox) modalResultBox.classList.add("hidden");
     if (btnModalApprove) btnModalApprove.classList.add("hidden");
     if (btnModalReject) btnModalReject.classList.add("hidden");
+    if (modalCameraBox) modalCameraBox.classList.remove("scanning");
     if (voterFaceModal) voterFaceModal.classList.remove("hidden");
 
-    if (modalFaceFeedback) {
-        modalFaceFeedback.className = "alert alert-info";
-        modalFaceFeedback.textContent = "🔍 Checking if voter enrolled an ephemeral biometric profile...";
-    }
+    setFeedback(modalFaceFeedback, "info", "🔍 Checking if voter enrolled an ephemeral biometric profile...");
     if (btnModalScanFace) btnModalScanFace.disabled = true;
 
     try {
         const profile = await FaceUI.checkVoterProfile(REGISTRAR_URL, faceId);
         if (profile.enrolled) {
-            if (modalFaceFeedback) {
-                modalFaceFeedback.className = "alert alert-info";
-                modalFaceFeedback.textContent = `👁️ Enrolled profile found (${profile.embedding_count} vectors). Align voter and click "Verify Face Live".`;
-            }
+            setFeedback(modalFaceFeedback, "info", `👁️ Enrolled profile found (${profile.embedding_count} vectors). Align voter and click "Verify Face Live".`);
             if (modalCameraBox) modalCameraBox.classList.remove("hidden");
             await FaceUI.startWebcam(modalVoterCam);
             if (btnModalScanFace) btnModalScanFace.disabled = false;
         } else {
             if (modalCameraBox) modalCameraBox.classList.add("hidden");
-            if (modalFaceFeedback) {
-                modalFaceFeedback.className = "alert alert-warning";
-                modalFaceFeedback.textContent = "ℹ️ No biometric profile enrolled by this voter. You may verify identity via student/employee ID and approve or reject.";
-            }
+            setFeedback(modalFaceFeedback, "warning", "ℹ️ No biometric profile enrolled by this voter. You may verify identity via student/employee ID and approve or reject.");
             if (btnModalApprove) btnModalApprove.classList.remove("hidden");
             if (btnModalReject) btnModalReject.classList.remove("hidden");
         }
     } catch (err) {
-        if (modalFaceFeedback) {
-            modalFaceFeedback.className = "alert alert-danger";
-            modalFaceFeedback.textContent = `Face service error: ${err.message}`;
-        }
+        setFeedback(modalFaceFeedback, "error", `Face service error: ${err.message}`);
     }
 };
 
 window.closeVoterFaceModal = function() {
     if (modalVoterCam) FaceUI.stopWebcam(modalVoterCam);
+    if (modalCameraBox) modalCameraBox.classList.remove("scanning");
     if (voterFaceModal) voterFaceModal.classList.add("hidden");
     activeVoterCommitment = null;
     activeVoterFaceId = null;
@@ -295,20 +655,20 @@ window.closeVoterFaceModal = function() {
 if (btnModalScanFace) {
     btnModalScanFace.addEventListener("click", async () => {
         btnModalScanFace.disabled = true;
-        btnModalScanFace.textContent = "Verifying live biometric...";
-        if (modalFaceFeedback) {
-            modalFaceFeedback.className = "alert alert-warning";
-            modalFaceFeedback.textContent = "📸 Scanning dual frames for liveness and computing cosine similarity...";
-        }
+        btnModalScanFace.textContent = "Scanning live biometric...";
+        if (modalCameraBox) modalCameraBox.classList.add("scanning");
+        setFeedback(modalFaceFeedback, "warning", "👁️ Blink naturally once during scan — capturing live burst...");
 
         try {
-            const { image, prev_image } = await FaceUI.captureDualFrames(modalVoterCam, 280);
+            const { image, prev_image, frames } = await FaceUI.captureVerificationBurst(modalVoterCam, 6, 280);
             const result = await FaceUI.verifyVoter(REGISTRAR_URL, ADMIN_TOKEN, {
                 faceId: activeVoterFaceId,
                 image,
-                prevImage: prev_image
+                prevImage: prev_image,
+                frames
             });
 
+            if (modalCameraBox) modalCameraBox.classList.remove("scanning");
             btnModalScanFace.disabled = false;
             btnModalScanFace.textContent = "📸 Verify Face Live (Dual-Frame)";
 
@@ -319,10 +679,7 @@ if (btnModalScanFace) {
                     modalMatchBadge.textContent = `MATCH CONFIRMED (${result.confidence}%)`;
                 }
                 if (modalScoreText) modalScoreText.textContent = `Cosine Similarity: ${result.similarity} | Distance: ${result.distance} | Anti-spoofing PASSED`;
-                if (modalFaceFeedback) {
-                    modalFaceFeedback.className = "alert alert-success";
-                    modalFaceFeedback.textContent = "✅ Face matches voter enrollment! Ready to approve.";
-                }
+                setFeedback(modalFaceFeedback, "success", "✅ Face matches voter enrollment! Ready to approve.");
                 if (btnModalApprove) btnModalApprove.classList.remove("hidden");
                 if (btnModalReject) btnModalReject.classList.remove("hidden");
             } else {
@@ -331,20 +688,15 @@ if (btnModalScanFace) {
                     modalMatchBadge.textContent = `MATCH FAILED (${result.confidence || 0}%)`;
                 }
                 if (modalScoreText) modalScoreText.textContent = `Result: ${result.message || result.error || "Low similarity"}`;
-                if (modalFaceFeedback) {
-                    modalFaceFeedback.className = "alert alert-danger";
-                    modalFaceFeedback.textContent = `❌ Verification failed: ${result.error || result.message || "Face does not match."}`;
-                }
+                setFeedback(modalFaceFeedback, "error", `❌ Verification failed: ${result.error || result.message || "Face does not match."}`);
                 if (btnModalApprove) btnModalApprove.classList.remove("hidden");
                 if (btnModalReject) btnModalReject.classList.remove("hidden");
             }
         } catch (err) {
+            if (modalCameraBox) modalCameraBox.classList.remove("scanning");
             btnModalScanFace.disabled = false;
             btnModalScanFace.textContent = "📸 Verify Face Live (Dual-Frame)";
-            if (modalFaceFeedback) {
-                modalFaceFeedback.className = "alert alert-danger";
-                modalFaceFeedback.textContent = `Verification error: ${err.message}`;
-            }
+            setFeedback(modalFaceFeedback, "error", `Verification error: ${err.message}`);
         }
     });
 }
@@ -417,6 +769,12 @@ async function handleCloseElection() {
     } catch (err) {
         alert("Close election error: " + err.message);
     }
+}
+
+function setFeedback(element, type, message) {
+    if (!element) return;
+    element.className = `status-feedback ${type}`;
+    element.innerHTML = `<span>${escapeHtml(message)}</span>`;
 }
 
 function escapeHtml(str) {

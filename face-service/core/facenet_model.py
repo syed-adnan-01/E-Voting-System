@@ -14,6 +14,13 @@ import logging
 import os
 from typing import Optional
 
+try:
+    import certifi
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
+except ImportError:
+    pass
+
 import torch
 from facenet_pytorch import InceptionResnetV1
 

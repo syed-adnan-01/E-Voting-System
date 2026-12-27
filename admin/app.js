@@ -1,5 +1,5 @@
-const API_BASE = window.location.origin.includes("localhost") 
-    ? "http://localhost:4000" 
+const API_BASE = (window.location.protocol === "file:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") && window.location.port !== "5000"
+    ? "http://localhost:4000"
     : window.location.origin;
 
 let adminToken = localStorage.getItem("pq_admin_token") || "";
@@ -87,6 +87,11 @@ loginBtn.addEventListener("click", async () => {
         // Query face service for admin enrollment status
         const profileData = await FaceUI.checkProfile(API_BASE);
 
+        if (profileData.offline) {
+            alert("Face Recognition Service is offline: " + (profileData.error || "Please start face-service (port 8001)."));
+            return;
+        }
+
         if (profileData.enrolled) {
             // Already enrolled -> Proceed to Face Verification
             showFaceVerifyStep();
@@ -161,18 +166,28 @@ btnEnrollBackToToken.addEventListener("click", backToTokenStep);
 // Execute Face Verification
 btnScanFace.addEventListener("click", async () => {
     btnScanFace.disabled = true;
-    btnScanFace.textContent = "Verifying biometric liveness...";
+    btnScanFace.textContent = "Scanning (Blink once)...";
     verifyCameraBox.classList.add("scanning");
-    setFeedback(faceVerifyFeedback, "warning", "📸 Scanning dual frames (~280ms apart) for eye blink liveness...");
+    setFeedback(faceVerifyFeedback, "warning", "👁️ Blink naturally once during scan — capturing live burst...");
 
     try {
-        // Dual frame capture for eye blink anti-spoofing
-        const { image, prev_image } = await FaceUI.captureDualFrames(adminVerifyCam, 280);
+        // Multi-frame burst capture for reliable eye blink anti-spoofing
+        const { image, prev_image, frames } = await FaceUI.captureVerificationBurst(
+            adminVerifyCam,
+            6,
+            280,
+            (curr, total) => {
+                setFeedback(faceVerifyFeedback, "warning", `👁️ Blink naturally now — capturing frame ${curr} of ${total}...`);
+            }
+        );
+
+        setFeedback(faceVerifyFeedback, "info", "⚙️ Verifying liveness & matching 512-dim FaceNet embedding...");
 
         const result = await FaceUI.verifyAdmin(API_BASE, {
             token: tempAdminToken,
             image,
-            prev_image
+            prev_image,
+            frames
         });
 
         if (result.matched) {
@@ -289,7 +304,11 @@ async function checkBiometricStatus() {
     if (!faceProfileBadge) return;
     try {
         const data = await FaceUI.checkProfile(API_BASE);
-        if (data.enrolled) {
+        if (data.offline) {
+            faceProfileBadge.textContent = "Service Offline";
+            faceProfileBadge.style.color = "var(--danger)";
+            faceProfileBadge.style.background = "#fee2e2";
+        } else if (data.enrolled) {
             faceProfileBadge.textContent = `Enrolled (${data.embedding_count} vectors)`;
             faceProfileBadge.style.color = "var(--success)";
             faceProfileBadge.style.background = "#d1fae5";
@@ -567,11 +586,12 @@ if (btnModalScanFace) {
         setFeedback(modalFaceFeedback, "warning", "📸 Scanning dual frames for liveness and computing cosine similarity...");
 
         try {
-            const { image, prev_image } = await FaceUI.captureDualFrames(modalVoterCam, 280);
+            const { image, prev_image, frames } = await FaceUI.captureVerificationBurst(modalVoterCam, 6, 280);
             const result = await FaceUI.verifyVoter(API_BASE, adminToken, {
                 faceId: activeVoterFaceId,
                 image,
-                prevImage: prev_image
+                prevImage: prev_image,
+                frames
             });
 
             modalCameraBox.classList.remove("scanning");

@@ -1,16 +1,24 @@
 """
 PQ-ZKVote Face Recognition Service
 FastAPI microservice for FaceNet-based face enrollment and recognition.
-Runs on port 8000, communicates with Registrar and Client.
+Runs on port 8001 by default, communicates with Registrar and Client.
 """
 
 import logging
+import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+try:
+    import certifi
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
+except ImportError:
+    pass
 
-from routers import enroll
+from fastapi import FastAPI, Request, HTTPException, status, Depends
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import APIKeyHeader
+
 from core.facenet_model import get_model, warmup_models
 from core.detection import warmup_detection
 
@@ -29,8 +37,9 @@ logger = logging.getLogger("face-service")
 # ---------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("🔄 Loading FaceNet model (quantized)…")
+    logger.info("🔄 Loading FaceNet model & MTCNN detector…")
     warmup_models()
+    warmup_detection()
     logger.info("✅ Face service ready")
     yield
     logger.info("👋 Face service shutting down")
@@ -47,23 +56,29 @@ app = FastAPI(
 )
 
 # Allow requests from Registrar backend, Admin/Voter client servers
+_cors_origins_env = os.getenv("CORS_ORIGINS", "")
+_default_origins = [
+    "http://localhost:3000",   # Voter / Client frontend
+    "http://localhost:4000",   # Registrar backend
+    "http://127.0.0.1:4000",
+    "http://localhost:5000",   # Unified Node.js portal
+    "http://127.0.0.1:5000",
+    "http://localhost:5173",   # Vite dev server
+    "http://localhost:4173",   # Vite preview
+]
+_allowed_origins = (
+    [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
+    if _cors_origins_env
+    else _default_origins
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",   # Voter / Client frontend
-        "http://localhost:4000",   # Registrar backend
-        "http://localhost:5000",   # Node.js backend
-        "http://localhost:5173",   # Vite dev server
-        "http://localhost:4173",   # Vite preview
-    ],
+    allow_origins=_allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-import os
-from fastapi import Request, HTTPException, status, Depends
-from fastapi.security import APIKeyHeader
 
 INTERNAL_SERVICE_SECRET = os.getenv("INTERNAL_SERVICE_SECRET", "pqzkvote_face_service_secret_2026")
 api_key_header = APIKeyHeader(name="X-Internal-Secret", auto_error=False)
@@ -103,8 +118,8 @@ def health_check():
 
 
 if __name__ == "__main__":
-    import os
     import uvicorn
-    port = int(os.environ.get("PORT", 8000))
+    port = int(os.environ.get("PORT", 8001))
     host = os.environ.get("HOST", "0.0.0.0")
-    uvicorn.run("main:app", host=host, port=port, reload=True)
+    reload_flag = os.environ.get("RELOAD", "0") == "1"
+    uvicorn.run("main:app", host=host, port=port, reload=reload_flag)

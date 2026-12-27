@@ -29,7 +29,11 @@ for (const svc of services) {
     const fullPath = path.join(__dirname, "..", svc.script);
     const child = spawn(process.execPath, [fullPath], {
         cwd: path.join(__dirname, ".."),
-        env: { ...process.env, PORT: svc.port },
+        env: {
+            ...process.env,
+            PORT: svc.port,
+            FACE_SERVICE_URL: process.env.FACE_SERVICE_URL || "http://localhost:8001"
+        },
         stdio: ["ignore", "pipe", "pipe"]
     });
 
@@ -106,7 +110,7 @@ try {
 
     const faceChild = spawn(pyBin, [facePath], {
         cwd: faceServiceDir,
-        env: { ...process.env, PORT: 8000, HOST: "0.0.0.0" },
+        env: { ...process.env, PORT: 8001, HOST: "0.0.0.0", RELOAD: "0" },
         stdio: ["ignore", "pipe", "pipe"]
     });
 
@@ -120,9 +124,7 @@ try {
     faceChild.stderr.on("data", (data) => {
         const lines = data.toString().trim().split("\n");
         for (const line of lines) {
-            if (!line.includes("ModuleNotFoundError")) {
-                console.log(`\x1b[36m[FACE-SVC ]${RESET} ${line}`);
-            }
+            console.log(`\x1b[36m[FACE-SVC ]${RESET} ${line}`);
         }
     });
 
@@ -145,7 +147,7 @@ setTimeout(() => {
     console.log("  • Public Audit Log:         \x1b[36mhttp://localhost:5000/public\x1b[0m");
     console.log("  • Registrar REST API:       \x1b[36mhttp://localhost:4000\x1b[0m");
     console.log("  • Tallying REST API:        \x1b[36mhttp://localhost:4002\x1b[0m");
-    console.log("  • Face Recognition API:     \x1b[36mhttp://localhost:8000\x1b[0m");
+    console.log("  • Face Recognition API:     \x1b[36mhttp://localhost:8001\x1b[0m");
     console.log("--------------------------------------------------------------------------");
     console.log("  Press Ctrl + C to stop all services.\n");
 }, 1500);

@@ -30,6 +30,6 @@ Write-Host "📦 Step 1/2 — Installing core dependencies..." -ForegroundColor 
 Write-Host "📦 Step 2/2 — Installing facenet-pytorch (no-deps)..." -ForegroundColor Cyan
 & $VenvPip install facenet-pytorch==2.6.0 --no-deps --quiet
 
-Write-Host "`n🚀 Starting PQ-ZKVote Face Service on http://localhost:8000" -ForegroundColor Green
+Write-Host "`n🚀 Starting PQ-ZKVote Face Service on http://localhost:8001" -ForegroundColor Green
 Write-Host "Press Ctrl + C to stop the service.`n" -ForegroundColor DarkGray
-& $VenvUvicorn main:app --host 0.0.0.0 --port 8000 --reload
+& $VenvUvicorn main:app --host 0.0.0.0 --port 8001 --reload

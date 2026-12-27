@@ -8,19 +8,23 @@ Endpoints:
 
 import base64
 import logging
-from typing import Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
+import torch
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
 from core.detection import detect_and_align, detect_landmarks_only
+from core.facenet_model import get_device, get_model
+from core.liveness import check_eye_blink_liveness, check_liveness
 from core.preprocessing import preprocess_face
-from core.facenet_model import get_model, get_device
-from core.quality import check_image_quality
-from core.liveness import check_liveness, check_eye_blink_liveness
-from core.recognition import identify_face_1toN, verify_face_1to1, get_match_threshold, set_match_threshold
-import torch
+from core.recognition import (
+    get_match_threshold,
+    identify_face_1toN,
+    set_match_threshold,
+    verify_face_1to1,
+)
 
 logger = logging.getLogger("face-service.verify")
 
@@ -29,9 +33,10 @@ router = APIRouter()
 
 class VerifyRequest(BaseModel):
     """Request body containing captured image frame(s)."""
-    image: str                          # base64 encoded image string (current frame)
-    prev_image: Optional[str] = None    # optional previous frame (~250ms prior) for eye blink check
-    subject_id: Optional[str] = None    # optional subject ID for 1:1 check
+    image: Optional[str] = None          # base64 encoded image string (current/anchor frame)
+    prev_image: Optional[str] = None     # optional previous frame for dual-frame eye blink check
+    frames: Optional[List[str]] = None   # optional multi-frame burst (~1.5s) for reliable blink capture
+    subject_id: Optional[str] = None     # optional subject ID for 1:1 check
 
 
 class VerifyResponse(BaseModel):
@@ -46,6 +51,7 @@ class VerifyResponse(BaseModel):
 
 def _decode_base64(b64_string: str) -> np.ndarray:
     import cv2
+
     if "," in b64_string:
         b64_string = b64_string.split(",", 1)[1]
     img_bytes = base64.b64decode(b64_string)
@@ -56,6 +62,133 @@ def _decode_base64(b64_string: str) -> np.ndarray:
     return img
 
 
+def _collect_decoded_frames(body: VerifyRequest) -> List[np.ndarray]:
+    """Decode incoming frames from `frames` burst or `(prev_image, image)` pair."""
+    raw_frames: List[str] = []
+    if body.frames:
+        raw_frames.extend([f for f in body.frames if f])
+    if body.prev_image and body.prev_image not in raw_frames:
+        raw_frames.insert(0, body.prev_image)
+    if body.image and body.image not in raw_frames:
+        raw_frames.append(body.image)
+
+    if not raw_frames:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="No image provided for verification.",
+        )
+
+    decoded: List[np.ndarray] = []
+    last_decode_err: Optional[str] = None
+    for b64 in raw_frames:
+        try:
+            decoded.append(_decode_base64(b64))
+        except Exception as exc:
+            last_decode_err = str(exc)
+
+    if not decoded:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=last_decode_err or "Invalid image data. Could not decode base64.",
+        )
+    return decoded
+
+
+def _select_anchor_frame(
+    decoded_frames: List[np.ndarray],
+) -> Tuple[int, np.ndarray, torch.Tensor, Optional[np.ndarray]]:
+    """
+    Pick the first frame in the burst that passes quality + single-face detection + liveness.
+    Prefer outer frames first (usually eyes-open) before middle frames.
+    """
+    from core.quality import check_image_quality
+
+    n = len(decoded_frames)
+    candidate_indices = [0] + ([n - 1] if n > 1 else []) + list(range(1, max(1, n - 1)))
+    seen = set()
+    ordered_indices = []
+    for idx in candidate_indices:
+        if idx not in seen:
+            seen.add(idx)
+            ordered_indices.append(idx)
+
+    last_error = "No usable face frame found."
+    for idx in ordered_indices:
+        img = decoded_frames[idx]
+        quality_ok, quality_reason = check_image_quality(img)
+        if not quality_ok:
+            last_error = f"Image quality issue: {quality_reason}"
+            continue
+
+        try:
+            face_tensor, landmarks = detect_and_align(img)
+        except ValueError as ve:
+            last_error = str(ve)
+            continue
+
+        is_live, _, spoof_reason = check_liveness(img, landmarks)
+        if not is_live:
+            last_error = f"Anti-spoofing check failed: {spoof_reason}"
+            continue
+
+        return idx, img, face_tensor, landmarks
+
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail=last_error,
+    )
+
+
+def _verify_burst_blink_liveness(
+    decoded_frames: List[np.ndarray],
+    anchor_idx: int,
+    anchor_img: np.ndarray,
+    anchor_landmarks: Optional[np.ndarray],
+) -> None:
+    """
+    Require at least two frames and verify an authentic eye blink occurs across
+    at least one pair in the burst (or between prev_image and image).
+    """
+    if len(decoded_frames) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Anti-spoofing check failed: Multi-frame camera stream required for eye blink verification.",
+        )
+
+    landmarks_cache = {anchor_idx: anchor_landmarks}
+    other_indices = [i for i in range(len(decoded_frames)) if i != anchor_idx]
+
+    last_reason = "Eye blink required: Static photo detected (no eye blink detected across frames)."
+    for other_idx in other_indices:
+        other_img = decoded_frames[other_idx]
+        if other_idx not in landmarks_cache:
+            try:
+                lm, _ = detect_landmarks_only(other_img)
+                landmarks_cache[other_idx] = lm
+            except Exception as exc:
+                logger.warning(f"Landmark detection error on frame {other_idx}: {exc}")
+                landmarks_cache[other_idx] = None
+
+        if landmarks_cache[other_idx] is None:
+            last_reason = "Face left frame during liveness scan. Please keep your face centered and blink naturally."
+            continue
+
+        is_blink_live, _, blink_reason = check_eye_blink_liveness(
+            anchor_img,
+            other_img,
+            anchor_landmarks,
+            landmarks_cache[other_idx],
+        )
+        if is_blink_live:
+            return
+        last_reason = blink_reason
+
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail=f"Anti-spoofing check failed: {last_reason}",
+    )
+
+
 @router.post(
     "/verify",
     response_model=VerifyResponse,
@@ -63,69 +196,16 @@ def _decode_base64(b64_string: str) -> np.ndarray:
     summary="1:N Face Recognition (Auto-identify subject from image)",
 )
 async def verify_face_1toN_endpoint(body: VerifyRequest):
-    if not body.image:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="No image provided for verification.",
-        )
+    # 1. Decode incoming frame(s)
+    decoded_frames = _collect_decoded_frames(body)
 
-    # 1. Decode image
-    try:
-        img = _decode_base64(body.image)
-    except ValueError as ve:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    # 2. Pick clean anchor frame (quality + MTCNN single-face + geometry check)
+    anchor_idx, anchor_img, face_tensor, anchor_landmarks = _select_anchor_frame(decoded_frames)
 
-    # 2. Quality check
-    quality_ok, quality_reason = check_image_quality(img)
-    if not quality_ok:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Image quality issue: {quality_reason}",
-        )
+    # 3. Eye-blink anti-spoofing liveness check across burst / dual frames
+    _verify_burst_blink_liveness(decoded_frames, anchor_idx, anchor_img, anchor_landmarks)
 
-    # 3. Detection & alignment
-    try:
-        face_tensor, landmarks = detect_and_align(img)
-    except ValueError as ve:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(ve),
-        )
-
-    # 4. Anti-Spoofing & Liveness Check
-    is_live, liveness_score, spoof_reason = check_liveness(img, landmarks)
-    if not is_live:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Anti-spoofing check failed: {spoof_reason}",
-        )
-
-    # 4b. Dual-frame Eye Blink & Motion Check (Required for Anti-Spoofing)
-    if not body.prev_image:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Anti-spoofing check failed: Dual-frame camera stream required for eye blink verification.",
-        )
-
-    try:
-        prev_img = _decode_base64(body.prev_image)
-        prev_landmarks, _ = detect_landmarks_only(prev_img)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Anti-spoofing frame 1 error: {str(exc)}",
-        )
-
-    is_blink_live, blink_score, blink_reason = check_eye_blink_liveness(
-        img, prev_img, landmarks, prev_landmarks
-    )
-    if not is_blink_live:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Anti-spoofing check failed: {blink_reason}",
-        )
-
-    # 5. Preprocess & embed
+    # 4. Preprocess & compute 512-dim FaceNet embedding
     with torch.inference_mode():
         model = get_model()
         device = get_device()
@@ -138,17 +218,14 @@ async def verify_face_1toN_endpoint(body: VerifyRequest):
         result = verify_face_1to1(query_emb, body.subject_id)
     else:
         match = identify_face_1toN(query_emb)
-        if match:
-            result = match
-        else:
-            result = {
-                "matched": False,
-                "subject_id": None,
-                "subject_id_str": None,
-                "similarity": 0.0,
-                "distance": 1.0,
-                "confidence": 0.0,
-            }
+        result = match if match else {
+            "matched": False,
+            "subject_id": None,
+            "subject_id_str": None,
+            "similarity": 0.0,
+            "distance": 1.0,
+            "confidence": 0.0,
+        }
 
     if result["matched"]:
         msg = f"Face verified successfully! Matched {result.get('subject_id_str') or result['subject_id']} ({result['confidence']}% match)."

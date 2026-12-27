@@ -99,7 +99,7 @@ Or launch individual components in separate terminal windows:
 | :--- | :--- | :--- | :--- |
 | **Registrar Service** | `npm run start:registrar` | `http://localhost:4000` | Handles commitment registration & Merkle path queries |
 | **Tallying Service** | `npm run start:tally` | `http://localhost:4002` | Vote aggregation & public zero-PII audit log |
-| **Face Recognition Service** | `npm run start:face` | `http://localhost:8000` | FaceNet biometric enrollment & liveness verification |
+| **Face Recognition Service** | `npm run start:face` | `http://localhost:8001` | FaceNet biometric enrollment & liveness verification |
 | **Live Anomaly AI Monitor** | `npm run start:anomaly` | `http://localhost:8000` | Real-time IsolationForest anomaly detection API |
 | **Unified Portal** | `npm run start:dashboard` | `http://localhost:5000` | Multi-role web portal (Voter, Admin, Dashboard, Audit) |
 | **Admin Panel** | Open `admin/index.html` in browser | `http://localhost:5000/admin` | 2FA Face Login, election setup & registration queue |
