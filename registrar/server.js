@@ -1,6 +1,7 @@
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
+const fs = require("fs");
 const crypto = require("crypto");
 const db = require("./db");
 const { initPoseidon } = require("../circuits/merkle");
@@ -10,9 +11,11 @@ const app = express();
 const PORT = process.env.PORT || 4000;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "admin-secret-token";
 
-// Face Recognition Service Configuration
+// Downstream Service URLs
 const FACE_SERVICE_URL = process.env.FACE_SERVICE_URL || "http://localhost:8001";
 const FACE_SERVICE_SECRET = process.env.FACE_SERVICE_SECRET || "pqzkvote_face_service_secret_2026";
+const TALLY_URL = process.env.TALLY_URL || "http://localhost:4002";
+const ANOMALY_SERVICE_URL = process.env.ANOMALY_SERVICE_URL || "http://localhost:8000";
 const ADMIN_FACE_ID = "admin-main";
 
 // Deterministic 16-char voter face identifier derived from commitment (FR1.5 ephemeral review)
@@ -748,6 +751,85 @@ app.post("/events/:election_id/close", requireAdmin, async (req, res) => {
         res.json({ success: true, message: "Election closed.", event });
     } catch (e) {
         res.status(500).json({ error: e.message });
+    }
+});
+
+// Helper: Remove deleted election entry from local tally_db.json snapshot if Tally service is offline
+function scrubTallySnapshotFile(electionId) {
+    try {
+        const tallyDbPath = path.join(__dirname, "../tally/tally_db.json");
+        if (!fs.existsSync(tallyDbPath)) return;
+        const snap = JSON.parse(fs.readFileSync(tallyDbPath, "utf8"));
+        const eid = String(electionId);
+        let changed = false;
+        if (snap.tallies && Object.prototype.hasOwnProperty.call(snap.tallies, eid)) {
+            delete snap.tallies[eid];
+            changed = true;
+        }
+        if (snap.auditLogs && Object.prototype.hasOwnProperty.call(snap.auditLogs, eid)) {
+            delete snap.auditLogs[eid];
+            changed = true;
+        }
+        if (changed) {
+            fs.writeFileSync(tallyDbPath, JSON.stringify(snap, null, 2), "utf8");
+        }
+    } catch (err) {
+        console.warn(`[registrar] Non-blocking tally snapshot scrub note:`, err.message);
+    }
+}
+
+// DELETE /events/:election_id — Permanently delete a closed election and all associated records (Admin)
+app.delete("/events/:election_id", requireAdmin, async (req, res) => {
+    try {
+        const eid = String(req.params.election_id);
+        const event = await db.getEventById(eid);
+        if (!event) {
+            return res.status(404).json({ success: false, error: "Election event not found" });
+        }
+
+        if (event.status !== "closed") {
+            return res.status(400).json({
+                success: false,
+                error: "Only closed elections can be deleted. Please close the election first."
+            });
+        }
+
+        const deleted = await db.deleteEvent(eid);
+        if (!deleted) {
+            return res.status(404).json({ success: false, error: "Election event not found" });
+        }
+
+        // Purge election-scoped voter login biometric profiles & any leftover FR1.5 review profiles
+        await cleanupElectionVoterAuthProfiles(eid);
+        if (Array.isArray(deleted.commitments) && deleted.commitments.length > 0) {
+            await Promise.allSettled(deleted.commitments.map(c => cleanupVoterFaceProfile(c)));
+        }
+
+        // Notify Tally service & Anomaly service non-blockingly so snapshots/caches are purged too
+        try {
+            const tallyRes = await fetch(`${TALLY_URL}/tally/${encodeURIComponent(eid)}`, {
+                method: "DELETE",
+                headers: { "X-Admin-Token": ADMIN_TOKEN }
+            });
+            if (!tallyRes.ok) scrubTallySnapshotFile(eid);
+        } catch (_) {
+            scrubTallySnapshotFile(eid);
+        }
+
+        try {
+            await fetch(`${ANOMALY_SERVICE_URL}/anomalies/${encodeURIComponent(eid)}`, {
+                method: "DELETE",
+                headers: { "X-Admin-Token": ADMIN_TOKEN }
+            });
+        } catch (_) {}
+
+        res.json({
+            success: true,
+            election_id: eid,
+            message: `Closed election #${eid} ("${deleted.name}") permanently deleted.`
+        });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
     }
 });
 

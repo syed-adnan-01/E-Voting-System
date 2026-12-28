@@ -58,6 +58,13 @@ async function fetchElections() {
             }
             if (pSelect) pSelect.value = currentElectionId;
             if (vSelect) vSelect.value = currentElectionId;
+        } else {
+            electionsMap = {};
+            currentElectionId = "";
+            const pSelect = document.getElementById("publicElectionSelect");
+            const vSelect = document.getElementById("verifierElectionSelect");
+            if (pSelect) pSelect.innerHTML = `<option value="">No elections available</option>`;
+            if (vSelect) vSelect.innerHTML = `<option value="">No elections available</option>`;
         }
     } catch (err) {
         console.error("Error fetching elections:", err);
@@ -65,7 +72,12 @@ async function fetchElections() {
 }
 
 async function refreshPublicData() {
-    const eid = currentElectionId || "1";
+    await fetchElections();
+    const eid = currentElectionId;
+    if (!eid) {
+        await renderAllElectionsSummaryGrid();
+        return;
+    }
 
     // 1. Fetch Tally
     try {

@@ -45,10 +45,19 @@ const enrollProgressText = document.getElementById("enrollProgressText");
 const btnStartEnroll = document.getElementById("btnStartEnroll");
 const btnEnrollBackToToken = document.getElementById("btnEnrollBackToToken");
 
-// Dashboard Biometric Card Elements
+// Dashboard Biometric Card & Change Face Modal Elements
 const adminFaceBadge = document.getElementById("adminFaceBadge");
 const btnReEnrollAdminFace = document.getElementById("btnReEnrollAdminFace");
 const btnResetAdminFace = document.getElementById("btnResetAdminFace");
+
+const changeAdminFaceModal = document.getElementById("changeAdminFaceModal");
+const changeAdminCam = document.getElementById("changeAdminCam");
+const changeAdminCameraBox = document.getElementById("changeAdminCameraBox");
+const changeAdminProgressBar = document.getElementById("changeAdminProgressBar");
+const changeAdminProgressText = document.getElementById("changeAdminProgressText");
+const changeAdminFeedback = document.getElementById("changeAdminFeedback");
+const btnStartChangeAdminFace = document.getElementById("btnStartChangeAdminFace");
+const btnTestChangedAdminFace = document.getElementById("btnTestChangedAdminFace");
 
 // ---------------------------------------------------------------------------
 // Initialization
@@ -326,6 +335,7 @@ window.logoutAdmin = function() {
     FaceUI.stopWebcam(adminVerifyCam);
     FaceUI.stopWebcam(adminEnrollCam);
     FaceUI.stopWebcam(modalVoterCam);
+    FaceUI.stopWebcam(changeAdminCam);
 
     sessionStorage.removeItem("pq_admin_token");
     sessionStorage.removeItem("pq_admin_face_verified");
@@ -334,6 +344,127 @@ window.logoutAdmin = function() {
     tempAdminToken = "";
     window.location.href = "index.html";
 };
+
+// ---------------------------------------------------------------------------
+// Change Admin Face Login Modal (Inside Dashboard)
+// ---------------------------------------------------------------------------
+
+window.openChangeAdminFaceModal = async function() {
+    if (!changeAdminFaceModal) return;
+    if (changeAdminProgressBar) changeAdminProgressBar.style.width = "0%";
+    if (changeAdminProgressText) changeAdminProgressText.textContent = "Ready to capture 5 new face samples";
+    if (changeAdminCameraBox) changeAdminCameraBox.classList.remove("scanning");
+    if (btnStartChangeAdminFace) {
+        btnStartChangeAdminFace.classList.remove("hidden");
+        btnStartChangeAdminFace.disabled = false;
+        btnStartChangeAdminFace.textContent = "📸 Capture 5 Samples & Update Face";
+    }
+    if (btnTestChangedAdminFace) {
+        btnTestChangedAdminFace.classList.add("hidden");
+        btnTestChangedAdminFace.disabled = false;
+        btnTestChangedAdminFace.textContent = "👁️ Test New Face Login";
+    }
+
+    changeAdminFaceModal.classList.remove("hidden");
+    setFeedback(changeAdminFeedback, "info", "💡 Position face inside reticle and click Capture 5 Samples & Update Face.");
+
+    try {
+        await FaceUI.startWebcam(changeAdminCam);
+    } catch (err) {
+        setFeedback(changeAdminFeedback, "error", "⚠️ " + err.message);
+        if (btnStartChangeAdminFace) btnStartChangeAdminFace.disabled = true;
+    }
+};
+
+window.closeChangeAdminFaceModal = function() {
+    if (changeAdminCam) FaceUI.stopWebcam(changeAdminCam);
+    if (changeAdminCameraBox) changeAdminCameraBox.classList.remove("scanning");
+    if (changeAdminFaceModal) changeAdminFaceModal.classList.add("hidden");
+};
+
+if (btnStartChangeAdminFace) {
+    btnStartChangeAdminFace.addEventListener("click", async () => {
+        btnStartChangeAdminFace.disabled = true;
+        btnStartChangeAdminFace.textContent = "Capturing new face...";
+        setFeedback(changeAdminFeedback, "warning", "📸 Capturing 5 biometric frames... Please look straight at the camera.");
+
+        try {
+            const images = await FaceUI.captureEnrollmentBurst(
+                changeAdminCam,
+                5,
+                700,
+                (curr, total) => {
+                    const pct = Math.round((curr / total) * 100);
+                    if (changeAdminProgressBar) changeAdminProgressBar.style.width = `${pct}%`;
+                    if (changeAdminProgressText) changeAdminProgressText.textContent = `Captured sample ${curr} of ${total}`;
+                }
+            );
+
+            setFeedback(changeAdminFeedback, "info", "⚙️ Updating 512-dim admin face embeddings...");
+
+            const result = await FaceUI.enrollAdmin(REGISTRAR_URL, ADMIN_TOKEN, images);
+
+            if (result.success) {
+                setFeedback(changeAdminFeedback, "success", "✅ Admin face login updated! Click Test New Face Login to verify, or Close.");
+                await checkAdminBiometricStatus();
+                btnStartChangeAdminFace.disabled = false;
+                btnStartChangeAdminFace.textContent = "🔄 Recapture 5 Samples";
+                if (btnTestChangedAdminFace) btnTestChangedAdminFace.classList.remove("hidden");
+            } else {
+                if (changeAdminProgressBar) changeAdminProgressBar.style.width = "0%";
+                btnStartChangeAdminFace.disabled = false;
+                btnStartChangeAdminFace.textContent = "📸 Capture 5 Samples & Update Face";
+                setFeedback(changeAdminFeedback, "error", `❌ Update failed: ${result.error || "Quality criteria not met."}`);
+            }
+        } catch (err) {
+            if (changeAdminProgressBar) changeAdminProgressBar.style.width = "0%";
+            btnStartChangeAdminFace.disabled = false;
+            btnStartChangeAdminFace.textContent = "📸 Capture 5 Samples & Update Face";
+            setFeedback(changeAdminFeedback, "error", `⚠️ Error: ${err.message}`);
+        }
+    });
+}
+
+if (btnTestChangedAdminFace) {
+    btnTestChangedAdminFace.addEventListener("click", async () => {
+        btnTestChangedAdminFace.disabled = true;
+        btnTestChangedAdminFace.textContent = "Scanning (Blink once)...";
+        if (changeAdminCameraBox) changeAdminCameraBox.classList.add("scanning");
+
+        try {
+            const { image, prev_image, frames } = await FaceUI.captureVerificationBurst(
+                changeAdminCam,
+                6,
+                280,
+                (curr, total) => {
+                    setFeedback(changeAdminFeedback, "warning", `👁️ Blink naturally now — testing new face (${curr}/${total})...`);
+                }
+            );
+
+            const verifyRes = await FaceUI.verifyAdmin(REGISTRAR_URL, {
+                token: ADMIN_TOKEN,
+                image,
+                prev_image,
+                frames
+            });
+
+            if (changeAdminCameraBox) changeAdminCameraBox.classList.remove("scanning");
+            btnTestChangedAdminFace.disabled = false;
+            btnTestChangedAdminFace.textContent = "👁️ Test New Face Login";
+
+            if (verifyRes.matched) {
+                setFeedback(changeAdminFeedback, "success", `✅ New admin face login verified (${verifyRes.confidence}% match)! You can close this dialog.`);
+            } else {
+                setFeedback(changeAdminFeedback, "error", `❌ Verification test failed: ${verifyRes.error || verifyRes.message || "Try again and blink naturally."}`);
+            }
+        } catch (err) {
+            if (changeAdminCameraBox) changeAdminCameraBox.classList.remove("scanning");
+            btnTestChangedAdminFace.disabled = false;
+            btnTestChangedAdminFace.textContent = "👁️ Test New Face Login";
+            setFeedback(changeAdminFeedback, "error", `⚠️ Test error: ${err.message}`);
+        }
+    });
+}
 
 function setupEventListeners() {
     if (btnTokenContinue) {
@@ -365,15 +496,8 @@ function setupEventListeners() {
     if (btnStartEnroll) btnStartEnroll.addEventListener("click", executeAdminFaceEnroll);
 
     if (btnReEnrollAdminFace) {
-        btnReEnrollAdminFace.addEventListener("click", async () => {
-            if (!confirm("Re-enrolling your face will replace existing biometric vectors and require live verification. Proceed?")) return;
-            stopPolling();
-            tempAdminToken = ADMIN_TOKEN;
-            sessionStorage.removeItem("pq_admin_face_verified");
-            if (dashboardSection) dashboardSection.classList.add("hidden");
-            if (authSection) authSection.classList.remove("hidden");
-            if (faceAuthTag) faceAuthTag.classList.add("hidden");
-            await showFaceEnrollStep();
+        btnReEnrollAdminFace.addEventListener("click", () => {
+            openChangeAdminFaceModal();
         });
     }
 
@@ -396,33 +520,108 @@ function setupEventListeners() {
 
     document.getElementById("adminElectionSelect").addEventListener("change", async (e) => {
         currentElectionId = e.target.value;
+        updateGovernanceButtons();
         await loadAdminData();
     });
 
     document.getElementById("formCreateEvent").addEventListener("submit", handleCreateEventSubmit);
     document.getElementById("btnSyncMerkleRoot").addEventListener("click", handleSyncMerkleRoot);
     document.getElementById("btnCloseElection").addEventListener("click", handleCloseElection);
+    document.getElementById("btnDeleteElection")?.addEventListener("click", () => {
+        const activeId = document.getElementById("adminElectionSelect").value || currentElectionId;
+        if (activeId) window.deleteElection(activeId);
+    });
 }
 
 // ---------------------------------------------------------------------------
 // Dashboard Election & Registration Management
 // ---------------------------------------------------------------------------
 
+function updateGovernanceButtons() {
+    const activeId = document.getElementById("adminElectionSelect")?.value || currentElectionId;
+    const ev = electionsMap[String(activeId)];
+    const btnClose = document.getElementById("btnCloseElection");
+    const btnDelete = document.getElementById("btnDeleteElection");
+
+    if (!ev) {
+        if (btnClose) btnClose.disabled = true;
+        if (btnDelete) btnDelete.disabled = true;
+        return;
+    }
+
+    const isClosed = ev.status === "closed";
+    if (btnClose) {
+        btnClose.disabled = isClosed;
+        btnClose.textContent = isClosed ? "🔒 Already Closed" : "🔒 Close Election";
+    }
+    if (btnDelete) {
+        btnDelete.disabled = !isClosed;
+        btnDelete.title = isClosed
+            ? "Permanently delete this closed election"
+            : "Close the election first before deleting";
+    }
+}
+
+function renderElectionsTable(events) {
+    const tbody = document.getElementById("adminElectionsTableBody");
+    const countBadge = document.getElementById("electionsCountBadge");
+    if (countBadge) countBadge.textContent = `${events.length} Election${events.length === 1 ? "" : "s"}`;
+    if (!tbody) return;
+
+    if (!events || events.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" class="text-muted">No elections found.</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = events.map(ev => {
+        const isClosed = ev.status === "closed";
+        const candidatesText = Array.isArray(ev.candidates) ? ev.candidates.join(", ") : String(ev.candidates || "");
+        return `
+            <tr>
+                <td>#${ev.id}</td>
+                <td><strong>${escapeHtml(ev.name)}</strong></td>
+                <td><span style="font-size: 12px; color: var(--text-muted);">${escapeHtml(candidatesText)}</span></td>
+                <td><span class="badge badge-${isClosed ? 'emerald' : 'purple'}">${ev.status.toUpperCase()}</span></td>
+                <td>
+                    ${isClosed
+                        ? `<button class="btn btn-sm btn-danger" onclick="deleteElection('${escapeHtml(ev.id)}')">🗑️ Delete Permanently</button>`
+                        : `<button class="btn btn-sm btn-outline" onclick="closeElectionById('${escapeHtml(ev.id)}')">🔒 Close Election</button>`
+                    }
+                </td>
+            </tr>
+        `;
+    }).join("");
+}
+
 async function fetchElections() {
     try {
         const res = await fetch(`${REGISTRAR_URL}/events`);
         const data = await res.json();
-        if (data.success && data.events.length > 0) {
-            electionsMap = {};
+        const select = document.getElementById("adminElectionSelect");
+        electionsMap = {};
+
+        if (data.success && Array.isArray(data.events) && data.events.length > 0) {
             data.events.forEach(e => { electionsMap[String(e.id)] = e; });
 
-            const options = data.events.map(e => `<option value="${e.id}">#${e.id} — ${escapeHtml(e.name)}</option>`).join("");
-            const select = document.getElementById("adminElectionSelect");
+            const options = data.events.map(e =>
+                `<option value="${e.id}">#${e.id} — ${escapeHtml(e.name)} [${e.status.toUpperCase()}]</option>`
+            ).join("");
             const val = select.value;
             select.innerHTML = options;
-            if (val && electionsMap[val]) select.value = val;
-            else currentElectionId = String(data.events[0].id);
+            if (val && electionsMap[val]) {
+                select.value = val;
+                currentElectionId = val;
+            } else {
+                currentElectionId = String(data.events[0].id);
+                select.value = currentElectionId;
+            }
+            renderElectionsTable(data.events);
+        } else {
+            currentElectionId = "";
+            if (select) select.innerHTML = `<option value="">No elections available</option>`;
+            renderElectionsTable([]);
         }
+        updateGovernanceButtons();
     } catch (err) {
         console.error("Error fetching elections:", err);
     }
@@ -432,7 +631,13 @@ async function loadAdminData() {
     if (!ADMIN_TOKEN) return;
 
     await fetchElections();
-    const activeId = document.getElementById("adminElectionSelect").value || currentElectionId || "1";
+    const activeId = document.getElementById("adminElectionSelect").value || currentElectionId;
+    if (!activeId) {
+        document.getElementById("adminMerkleRoot").textContent = "—";
+        renderAdminRegistrations([]);
+        document.getElementById("adminWinnerBannerContainer")?.classList.add("hidden");
+        return;
+    }
 
     try {
         const rootRes = await fetch(`${REGISTRAR_URL}/merkle-root/${activeId}`);
@@ -753,23 +958,58 @@ async function handleSyncMerkleRoot() {
     alert(`Merkle Root for Election #${activeId} synced to Smart Contract on Hardhat ledger!`);
 }
 
-async function handleCloseElection() {
-    const activeId = document.getElementById("adminElectionSelect").value || currentElectionId;
+window.closeElectionById = async function(electionId) {
+    if (!electionId) return;
     try {
-        const res = await fetch(`${REGISTRAR_URL}/events/${activeId}/close`, {
+        const res = await fetch(`${REGISTRAR_URL}/events/${encodeURIComponent(electionId)}/close`, {
             method: "POST",
             headers: { "x-admin-token": ADMIN_TOKEN }
         });
         const data = await res.json();
         if (data.success) {
-            alert(`Election #${activeId} closed successfully!`);
-            await fetchElections();
+            alert(`Election #${electionId} closed successfully!`);
             await loadAdminData();
+        } else {
+            alert("Close election failed: " + (data.error || "Unknown error"));
         }
     } catch (err) {
         alert("Close election error: " + err.message);
     }
+};
+
+async function handleCloseElection() {
+    const activeId = document.getElementById("adminElectionSelect").value || currentElectionId;
+    await window.closeElectionById(activeId);
 }
+
+window.deleteElection = async function(electionId) {
+    if (!electionId) return;
+    const ev = electionsMap[String(electionId)];
+    const label = ev ? `#${electionId} (${ev.name})` : `#${electionId}`;
+    if (ev && ev.status !== "closed") {
+        alert("Only closed elections can be deleted. Please close the election first.");
+        return;
+    }
+    if (!confirm(`Permanently delete closed election ${label}?\n\nThis will permanently remove the election, registrations, Merkle nodes, tallies, audit logs, and biometric profiles. This action cannot be undone.`)) {
+        return;
+    }
+
+    try {
+        const res = await fetch(`${REGISTRAR_URL}/events/${encodeURIComponent(electionId)}`, {
+            method: "DELETE",
+            headers: { "x-admin-token": ADMIN_TOKEN }
+        });
+        const data = await res.json();
+        if (data.success) {
+            alert(data.message || `Election #${electionId} deleted permanently.`);
+            await loadAdminData();
+        } else {
+            alert("Delete failed: " + (data.error || "Unknown error"));
+        }
+    } catch (err) {
+        alert("Delete election error: " + err.message);
+    }
+};
 
 function setFeedback(element, type, message) {
     if (!element) return;

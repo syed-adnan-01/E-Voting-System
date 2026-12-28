@@ -32,7 +32,9 @@ for (const svc of services) {
         env: {
             ...process.env,
             PORT: svc.port,
-            FACE_SERVICE_URL: process.env.FACE_SERVICE_URL || "http://localhost:8001"
+            FACE_SERVICE_URL: process.env.FACE_SERVICE_URL || "http://localhost:8001",
+            TALLY_URL: process.env.TALLY_URL || "http://localhost:4002",
+            ANOMALY_SERVICE_URL: process.env.ANOMALY_SERVICE_URL || "http://localhost:8000"
         },
         stdio: ["ignore", "pipe", "pipe"]
     });

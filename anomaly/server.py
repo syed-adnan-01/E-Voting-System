@@ -10,7 +10,7 @@ import os
 import pickle
 import json
 from typing import Optional, List, Dict, Any
-from fastapi import FastAPI, HTTPException, Body
+from fastapi import FastAPI, HTTPException, Body, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import numpy as np
@@ -287,6 +287,32 @@ def get_all_anomalies():
         "success": True,
         "total_anomalies": len(live_anomalies),
         "anomalies": live_anomalies
+    }
+
+@app.delete("/anomalies/{election_id}")
+def delete_anomalies_by_election(election_id: str, x_admin_token: Optional[str] = Header(default=None)):
+    expected_token = os.getenv("ADMIN_TOKEN", "admin-secret-token")
+    if x_admin_token != expected_token:
+        raise HTTPException(status_code=401, detail="Unauthorized: Invalid admin token")
+
+    global live_anomalies
+    eid = str(election_id)
+    before_count = len(live_anomalies)
+    live_anomalies = [a for a in live_anomalies if str(a.get("election_id")) != eid]
+    save_anomalies()
+
+    try:
+        if os.path.exists(DB_PATH):
+            with sqlite3.connect(DB_PATH) as conn:
+                conn.execute("DELETE FROM anomalies WHERE election_id = ?", (eid,))
+                conn.commit()
+    except Exception as e:
+        print(f"[Anomaly Service] DB delete error: {e}")
+
+    return {
+        "success": True,
+        "election_id": eid,
+        "removed_count": before_count - len(live_anomalies)
     }
 
 if __name__ == "__main__":

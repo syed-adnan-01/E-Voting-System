@@ -9,6 +9,7 @@ const app = express();
 const PORT = process.env.PORT || 4002;
 const DB_FILE = path.join(__dirname, "tally_db.json");
 const ANOMALY_SERVICE_URL = process.env.ANOMALY_SERVICE_URL || "http://localhost:8000";
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "admin-secret-token";
 
 app.use(cors());
 app.use(express.json());
@@ -385,6 +386,26 @@ app.get("/verify-election/:election_id", (req, res) => {
             res.status(500).json({ success: false, error: stderr || error?.message || "Verification failed", stdout });
         }
     });
+});
+
+// DELETE /tally/:election_id — Permanently delete tally and audit logs for a deleted election (Admin)
+app.delete("/tally/:election_id", async (req, res) => {
+    try {
+        const token = req.headers["x-admin-token"] || req.query.admin_token;
+        if (token !== ADMIN_TOKEN) {
+            return res.status(401).json({ error: "Unauthorized: Invalid admin token" });
+        }
+        await ensureDb();
+        const eid = String(req.params.election_id);
+        await knex.transaction(async (trx) => {
+            await trx("audit_logs").where({ election_id: eid }).del();
+            await trx("tallies").where({ election_id: eid }).del();
+        });
+        await syncSnapshot();
+        res.json({ success: true, election_id: eid, message: "Tally and audit logs permanently deleted" });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
 });
 
 if (require.main === module) {

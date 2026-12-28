@@ -34,6 +34,8 @@ const enrollProgressBar = document.getElementById("enrollProgressBar");
 const enrollProgressText = document.getElementById("enrollProgressText");
 const btnStartEnroll = document.getElementById("btnStartEnroll");
 const btnEnrollBackToToken = document.getElementById("btnEnrollBackToToken");
+const btnCancelChangeFace = document.getElementById("btnCancelChangeFace");
+let isChangingFaceFromDashboard = false;
 
 // Biometric Security Card in Dashboard
 const faceProfileBadge = document.getElementById("faceProfileBadge");
@@ -128,14 +130,24 @@ async function showFaceVerifyStep() {
 }
 
 // Show Step 2: Enrollment
-async function showFaceEnrollStep() {
+async function showFaceEnrollStep(fromDashboard = false) {
+    isChangingFaceFromDashboard = fromDashboard;
     tokenStep.classList.add("hidden");
     faceVerifyStep.classList.add("hidden");
     faceEnrollStep.classList.remove("hidden");
 
+    if (btnEnrollBackToToken) btnEnrollBackToToken.classList.toggle("hidden", fromDashboard);
+    if (btnCancelChangeFace) btnCancelChangeFace.classList.toggle("hidden", !fromDashboard);
+
     enrollProgressBar.style.width = "0%";
     enrollProgressText.textContent = "Ready to capture 5 face samples";
-    setFeedback(faceEnrollFeedback, "info", "💡 Ensure good lighting and look straight at the camera.");
+    setFeedback(
+        faceEnrollFeedback,
+        "info",
+        fromDashboard
+            ? "💡 Capture 5 new face samples to replace the current admin face login."
+            : "💡 Ensure good lighting and look straight at the camera."
+    );
     btnStartEnroll.disabled = false;
     btnStartEnroll.textContent = "Start Face Capture (5 photos)";
 
@@ -146,6 +158,15 @@ async function showFaceEnrollStep() {
         setFeedback(faceEnrollFeedback, "error", "⚠️ " + err.message);
         btnStartEnroll.disabled = true;
     }
+}
+
+if (btnCancelChangeFace) {
+    btnCancelChangeFace.addEventListener("click", () => {
+        FaceUI.stopWebcam(adminEnrollCam);
+        enrollCameraBox.classList.remove("active");
+        isChangingFaceFromDashboard = false;
+        showDashboard();
+    });
 }
 
 // Back to Step 1: Token
@@ -241,12 +262,19 @@ btnStartEnroll.addEventListener("click", async () => {
         const result = await FaceUI.enrollAdmin(API_BASE, tempAdminToken, images);
 
         if (result.success) {
-            setFeedback(faceEnrollFeedback, "success", "✅ Enrollment complete! Switching to face verification...");
             FaceUI.stopWebcam(adminEnrollCam);
-
-            setTimeout(() => {
-                showFaceVerifyStep();
-            }, 1200);
+            if (isChangingFaceFromDashboard) {
+                isChangingFaceFromDashboard = false;
+                setFeedback(faceEnrollFeedback, "success", "✅ Admin face login updated! Returning to dashboard...");
+                setTimeout(() => {
+                    showDashboard();
+                }, 1000);
+            } else {
+                setFeedback(faceEnrollFeedback, "success", "✅ Enrollment complete! Switching to face verification...");
+                setTimeout(() => {
+                    showFaceVerifyStep();
+                }, 1200);
+            }
         } else {
             btnStartEnroll.disabled = false;
             btnStartEnroll.textContent = "Start Face Capture (5 photos)";
@@ -325,11 +353,11 @@ async function checkBiometricStatus() {
 // Biometric management actions from Dashboard
 if (btnReEnrollFace) {
     btnReEnrollFace.addEventListener("click", () => {
-        if (!confirm("Re-enrolling your face will replace existing biometric vectors. Proceed?")) return;
+        if (!confirm("Changing the admin face login will replace the enrolled biometric vectors. Proceed?")) return;
         tempAdminToken = adminToken;
         dashboardSection.classList.add("hidden");
         authSection.classList.remove("hidden");
-        showFaceEnrollStep();
+        showFaceEnrollStep(true);
     });
 }
 
@@ -394,12 +422,32 @@ function renderElections(events) {
             <div class="item-sub">
                 Merkle Root: <span class="mono-hash">${event.merkle_root.substring(0, 18)}...${event.merkle_root.substring(event.merkle_root.length - 8)}</span>
             </div>
-            ${event.status === "active" ? `
-                <button class="btn btn-danger btn-sm" onclick="closeElection('${event.id}')">Close Election</button>
-            ` : ''}
+            ${event.status === "active"
+                ? `<button class="btn btn-danger btn-sm" onclick="closeElection('${event.id}')">Close Election</button>`
+                : `<button class="btn btn-danger btn-sm" onclick="deleteElection('${event.id}')">🗑️ Delete Permanently</button>`
+            }
         </div>
     `).join("");
 }
+
+window.deleteElection = async function(electionId) {
+    if (!confirm(`Permanently delete closed election #${electionId}? This removes the election, registrations, tallies, and audit logs permanently.`)) return;
+
+    try {
+        const res = await fetch(`${API_BASE}/events/${encodeURIComponent(electionId)}`, {
+            method: "DELETE",
+            headers: { "X-Admin-Token": adminToken }
+        });
+        const data = await res.json();
+        if (data.success) {
+            await loadDashboardData();
+        } else {
+            alert("Failed to delete election: " + (data.error || "Unknown error"));
+        }
+    } catch (err) {
+        alert("Error deleting election: " + err.message);
+    }
+};
 
 function renderElectionFilterOptions(events) {
     const currentVal = electionFilterSelect.value;

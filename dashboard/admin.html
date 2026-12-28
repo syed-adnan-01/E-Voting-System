@@ -156,9 +156,10 @@
                             <label>Current Merkle Root:</label>
                             <code id="adminMerkleRoot">0x0000000000000000000000000000000000000000000000000000000000000000</code>
                         </div>
-                        <div class="btn-group" style="margin-top: 20px;">
+                        <div class="btn-group" style="margin-top: 20px; display: flex; gap: 8px; flex-wrap: wrap;">
                             <button id="btnSyncMerkleRoot" class="btn btn-outline">🌳 Sync Root to Contract</button>
                             <button id="btnCloseElection" class="btn btn-danger">🔒 Close Election</button>
+                            <button id="btnDeleteElection" class="btn btn-danger" disabled title="Close the election first before deleting">🗑️ Delete Closed Election</button>
                         </div>
                     </div>
 
@@ -169,15 +170,15 @@
                             <span class="badge badge-emerald" id="adminFaceBadge">Checking...</span>
                         </div>
                         <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">
-                            Multi-factor biometric verification safeguards election creation, voter approvals, and smart contract state commits.
+                            Multi-factor biometric verification safeguards election creation, voter approvals, and smart contract state commits. You can update the enrolled admin face login at any time while authenticated.
                         </p>
                         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; background: rgba(2, 132, 199, 0.04); padding: 14px 18px; border-radius: 12px; border: 1px solid var(--border-color);">
                             <div>
                                 <div style="font-size: 12px; color: var(--text-dim); text-transform: uppercase; font-weight: 600;">Enrolled Subject ID</div>
                                 <div style="font-family: var(--font-mono); font-size: 14px; color: var(--primary); font-weight: 600; margin-top: 2px;">admin-main (512-dim FaceNet Vector)</div>
                             </div>
-                            <div class="btn-group" style="display: flex; gap: 10px;">
-                                <button id="btnReEnrollAdminFace" class="btn btn-outline btn-sm">🔄 Re-enroll Biometric Profile</button>
+                            <div class="btn-group" style="display: flex; gap: 10px; flex-wrap: wrap;">
+                                <button id="btnReEnrollAdminFace" class="btn btn-outline btn-sm">🔄 Change Admin Face Login</button>
                                 <button id="btnResetAdminFace" class="btn btn-danger btn-sm">🗑️ Reset Profile</button>
                             </div>
                         </div>
@@ -186,6 +187,33 @@
 
                 <!-- Certified Winner Announcement Banner -->
                 <div id="adminWinnerBannerContainer" class="hidden" style="margin-top: 24px;"></div>
+
+                <!-- All Elections & Lifecycle Management -->
+                <div class="card card-glass" style="margin-top: 24px;">
+                    <div class="card-title">
+                        <h3>Elections & Lifecycle Management</h3>
+                        <span class="badge badge-cyan" id="electionsCountBadge">0 Elections</span>
+                    </div>
+                    <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">
+                        Close active elections when voting ends. Closed elections can be permanently deleted along with all associated registrations, tallies, and audit logs.
+                    </p>
+                    <div class="table-responsive">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Election Name</th>
+                                    <th>Candidates</th>
+                                    <th>Status</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="adminElectionsTableBody">
+                                <tr><td colspan="5" class="text-muted">Loading elections...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
 
                 <!-- Voter Registration Queue -->
                 <div class="card card-glass" style="margin-top: 24px;">
@@ -258,6 +286,46 @@
                     <button id="btnModalApprove" class="btn btn-success btn-sm hidden">Approve Voter</button>
                     <button id="btnModalReject" class="btn btn-danger btn-sm hidden">Reject Voter</button>
                     <button class="btn btn-outline btn-sm" onclick="closeVoterFaceModal()">Close</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Modal for Changing Admin Face Login -->
+        <div id="changeAdminFaceModal" class="modal-overlay hidden" style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0, 0, 0, 0.7); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; z-index: 1000;">
+            <div class="modal-card" style="background: #ffffff; border: 1px solid var(--border-color); border-radius: 16px; width: 90%; max-width: 480px; padding: 24px; box-shadow: 0 20px 40px rgba(0, 0, 0, 0.15);">
+                <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+                    <div>
+                        <span class="badge badge-purple">Biometric Management</span>
+                        <h3 style="margin-top: 4px; font-size: 18px; color: var(--text-main);">🔄 Change Admin Face Login</h3>
+                    </div>
+                    <button class="modal-close" onclick="closeChangeAdminFaceModal()" style="background: none; border: none; font-size: 20px; color: var(--text-muted); cursor: pointer;">✕</button>
+                </div>
+
+                <div class="modal-body">
+                    <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px;">
+                        Look directly at the camera in good lighting. Capturing 5 new face samples will replace the enrolled <code>admin-main</code> login profile. Cancelling keeps your current face profile unchanged.
+                    </p>
+
+                    <div class="camera-box" id="changeAdminCameraBox" style="max-width: 360px; height: 240px; margin: 0 auto;">
+                        <video id="changeAdminCam" autoplay muted playsinline></video>
+                        <div class="face-reticle"></div>
+                        <div class="scan-beam"></div>
+                    </div>
+
+                    <div class="enroll-progress-container" style="margin-top: 12px;">
+                        <div id="changeAdminProgressBar" class="enroll-progress-bar"></div>
+                    </div>
+                    <p id="changeAdminProgressText" class="progress-label">Ready to capture 5 new face samples</p>
+
+                    <div id="changeAdminFeedback" class="status-feedback info" style="font-size: 12px;">
+                        <span>💡 Position the new admin face in the reticle and click Capture &amp; Update.</span>
+                    </div>
+                </div>
+
+                <div class="modal-footer" style="display: flex; justify-content: space-between; gap: 8px; margin-top: 16px; flex-wrap: wrap;">
+                    <button id="btnStartChangeAdminFace" class="btn btn-primary btn-sm" style="flex: 1;">📸 Capture 5 Samples &amp; Update Face</button>
+                    <button id="btnTestChangedAdminFace" class="btn btn-success btn-sm hidden" style="flex: 1;">👁️ Test New Face Login</button>
+                    <button class="btn btn-outline btn-sm" onclick="closeChangeAdminFaceModal()">Close</button>
                 </div>
             </div>
         </div>

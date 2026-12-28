@@ -188,6 +188,38 @@ class Database {
         return this.getEventById(id);
     }
 
+    async deleteEvent(id) {
+        await this._init();
+        const eid = String(id);
+
+        const deletedInfo = await this.knex.transaction(async (trx) => {
+            const event = await trx("elections").where({ id: eid }).first();
+            if (!event) return null;
+
+            const regs = await trx("registrations").where({ election_id: eid }).select("commitment");
+            const commitments = regs.map(r => r.commitment).filter(Boolean);
+
+            await trx("audit_logs").where({ election_id: eid }).del();
+            await trx("tallies").where({ election_id: eid }).del();
+            await trx("merkle_tree_nodes").where({ election_id: eid }).del();
+            await trx("registrations").where({ election_id: eid }).del();
+            await trx("anomalies").where({ election_id: eid }).del();
+            await trx("elections").where({ id: eid }).del();
+
+            return {
+                id: eid,
+                name: event.name,
+                status: event.status,
+                commitments
+            };
+        });
+
+        if (deletedInfo) {
+            await this._syncJsonSnapshot();
+        }
+        return deletedInfo;
+    }
+
     // --- REGISTRATIONS ---
     async getRegistrations(electionId) {
         await this._init();
