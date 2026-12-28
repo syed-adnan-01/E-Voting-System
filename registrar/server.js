@@ -15,10 +15,36 @@ const FACE_SERVICE_URL = process.env.FACE_SERVICE_URL || "http://localhost:8001"
 const FACE_SERVICE_SECRET = process.env.FACE_SERVICE_SECRET || "pqzkvote_face_service_secret_2026";
 const ADMIN_FACE_ID = "admin-main";
 
-// Deterministic 16-char voter face identifier derived from commitment
+// Deterministic 16-char voter face identifier derived from commitment (FR1.5 ephemeral review)
 function deriveFaceId(commitment) {
     if (!commitment) return "";
     return crypto.createHash("sha256").update(String(commitment)).digest("hex").substring(0, 16);
+}
+
+// Election-scoped opaque voter login biometric ID derived from (election_id, voter_id) — never linked to commitment
+function deriveVoterAuthId(electionId, voterId) {
+    if (!electionId || !voterId) return "";
+    const normalized = `${String(electionId).trim()}:${String(voterId).trim().toLowerCase()}`;
+    const hash = crypto.createHash("sha256").update(normalized).digest("hex").substring(0, 16);
+    return `vauth-${String(electionId).trim()}-${hash}`;
+}
+
+// Non-blocking cleanup of election-scoped voter login profiles when an election closes
+async function cleanupElectionVoterAuthProfiles(electionId) {
+    if (!electionId) return;
+    const prefix = `vauth-${String(electionId).trim()}-`;
+    try {
+        const response = await fetch(`${FACE_SERVICE_URL}/face/profiles/prefix/${encodeURIComponent(prefix)}`, {
+            method: "DELETE",
+            headers: { "X-Internal-Secret": FACE_SERVICE_SECRET }
+        });
+        if (response.ok) {
+            const data = await response.json().catch(() => ({}));
+            console.log(`[registrar] Purged ${data.deleted_count || 0} voter login face profile(s) for closed election #${electionId}`);
+        }
+    } catch (err) {
+        console.warn(`[registrar] Non-blocking election face purge notice for #${electionId}:`, err.message);
+    }
 }
 
 // FR1.5 Privacy Guarantee: Delete ephemeral biometric profile upon approval or rejection
@@ -483,6 +509,149 @@ app.post("/admin/voter-face/verify", requireAdmin, async (req, res) => {
     }
 });
 
+// --- OPTION 2B: VOTER PORTAL BIOMETRIC GATE ENDPOINTS (SCOPED TO ELECTION + VOTER_ID, NEVER COMMITMENT) ---
+
+// POST /voter-auth/enroll — Self-enroll voter face for Step 4 portal verification
+app.post("/voter-auth/enroll", async (req, res) => {
+    try {
+        const { election_id, voter_id, images } = req.body;
+        if (!election_id || !voter_id) {
+            return res.status(400).json({ success: false, error: "Missing election_id or voter_id" });
+        }
+        if (!images || !Array.isArray(images) || images.length < 3) {
+            return res.status(400).json({
+                success: false,
+                error: "At least 3 face image samples required for biometric enrollment"
+            });
+        }
+
+        const event = await db.getEventById(election_id);
+        if (!event) {
+            return res.status(404).json({ success: false, error: "Election event not found" });
+        }
+        if (event.status !== "active") {
+            return res.status(400).json({ success: false, error: "Election is not active" });
+        }
+
+        const voterAuthId = deriveVoterAuthId(election_id, voter_id);
+        const response = await fetch(`${FACE_SERVICE_URL}/face/enroll/${encodeURIComponent(voterAuthId)}`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "X-Internal-Secret": FACE_SERVICE_SECRET
+            },
+            body: JSON.stringify({
+                images,
+                subject_id_str: `Election-${election_id}-Voter`
+            })
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+            return res.status(response.status).json({
+                success: false,
+                error: data.detail || "Voter biometric enrollment failed"
+            });
+        }
+
+        res.json({
+            success: true,
+            enrolled: true,
+            embeddings_created: data.embeddings_created,
+            message: data.message
+        });
+    } catch (err) {
+        console.error("Voter auth enrollment error:", err.message);
+        res.status(503).json({
+            success: false,
+            error: "Face recognition service is currently unavailable"
+        });
+    }
+});
+
+// GET /voter-auth/profile/:election_id/:voter_id — Check voter portal biometric profile status
+app.get("/voter-auth/profile/:election_id/:voter_id", async (req, res) => {
+    try {
+        const { election_id, voter_id } = req.params;
+        const voterAuthId = deriveVoterAuthId(election_id, voter_id);
+        const response = await fetch(`${FACE_SERVICE_URL}/face/profile/${encodeURIComponent(voterAuthId)}`, {
+            headers: { "X-Internal-Secret": FACE_SERVICE_SECRET }
+        });
+        if (!response.ok) {
+            const errData = await response.json().catch(() => ({}));
+            return res.status(response.status).json({
+                enrolled: false,
+                offline: response.status >= 500,
+                error: errData.detail || "Failed to query face service"
+            });
+        }
+        const data = await response.json();
+        res.json({
+            success: true,
+            enrolled: data.enrolled,
+            embedding_count: data.embedding_count
+        });
+    } catch (err) {
+        res.status(503).json({
+            enrolled: false,
+            offline: true,
+            error: "Face recognition service is currently unavailable"
+        });
+    }
+});
+
+// POST /voter-auth/verify — Verify live voter face before unlocking ballot (Step 4)
+app.post("/voter-auth/verify", async (req, res) => {
+    try {
+        const { election_id, voter_id, image, prev_image, frames } = req.body;
+        if (!election_id || !voter_id) {
+            return res.status(400).json({ success: false, matched: false, error: "Election ID and Voter ID are required" });
+        }
+        if (!image && (!Array.isArray(frames) || frames.length === 0)) {
+            return res.status(400).json({ success: false, matched: false, error: "Live face capture is required" });
+        }
+
+        const voterAuthId = deriveVoterAuthId(election_id, voter_id);
+        const response = await fetch(`${FACE_SERVICE_URL}/face/verify/${encodeURIComponent(voterAuthId)}`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "X-Internal-Secret": FACE_SERVICE_SECRET
+            },
+            body: JSON.stringify({
+                image: image || undefined,
+                prev_image: prev_image || undefined,
+                frames: Array.isArray(frames) && frames.length > 0 ? frames : undefined
+            })
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+            return res.status(response.status).json({
+                success: false,
+                matched: false,
+                error: data.detail || "Voter face verification failed"
+            });
+        }
+
+        res.json({
+            success: data.matched,
+            matched: data.matched,
+            confidence: data.confidence,
+            similarity: data.similarity,
+            distance: data.distance,
+            message: data.message
+        });
+    } catch (err) {
+        console.error("Voter auth verification error:", err.message);
+        res.status(503).json({
+            success: false,
+            matched: false,
+            error: "Face recognition service is currently unavailable"
+        });
+    }
+});
+
 // POST /events — Create a new election event (Admin)
 app.post("/events", requireAdmin, async (req, res) => {
     try {
@@ -572,6 +741,10 @@ app.post("/events/:election_id/close", requireAdmin, async (req, res) => {
         if (!event) {
             return res.status(404).json({ error: "Election event not found" });
         }
+
+        // Purge election-scoped voter login biometric profiles once the election closes
+        await cleanupElectionVoterAuthProfiles(req.params.election_id);
+
         res.json({ success: true, message: "Election closed.", event });
     } catch (e) {
         res.status(500).json({ error: e.message });

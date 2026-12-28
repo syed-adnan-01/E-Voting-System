@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PQ-ZKVote — Dedicated Voter Station</title>
-    <meta name="description" content="Anonymous Voter Portal: Generate 256-bit local secret, register Poseidon commitment, and cast dual-track zero-knowledge vote.">
+    <meta name="description" content="Anonymous Voter Portal: Generate 256-bit local secret, enroll biometric login, register Poseidon commitment, verify face, and cast dual-track zero-knowledge vote.">
     
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -25,6 +25,7 @@
             </div>
 
             <div class="btn-group">
+                <span class="biometric-tag hidden" id="voterNavbarFaceTag">🔐 Face Verified</span>
                 <button class="btn btn-outline" onclick="window.location.href='index.html'">🏠 Landing Gateway</button>
             </div>
         </header>
@@ -32,14 +33,14 @@
         <main class="main-container">
             <div class="wizard-header">
                 <h2>Anonymous Voter Portal</h2>
-                <p>Cast your vote with zero-knowledge proof of eligibility and single-vote nullifier without exposing your identity.</p>
+                <p>Cast your vote with zero-knowledge proof of eligibility, single-vote nullifier, and live biometric vote-gate verification.</p>
 
                 <!-- STEP INDICATOR BAR -->
                 <div class="wizard-steps">
-                    <div class="step-pill active" id="stepPill1">1. Secret Gen</div>
-                    <div class="step-pill" id="stepPill2">2. Register</div>
-                    <div class="step-pill" id="stepPill3">3. Status</div>
-                    <div class="step-pill" id="stepPill4">4. Cast Vote</div>
+                    <div class="step-pill active" id="stepPill1" style="cursor: pointer;">1. Secret Gen</div>
+                    <div class="step-pill" id="stepPill2" style="cursor: pointer;">2. Register & Face Enroll</div>
+                    <div class="step-pill" id="stepPill3" style="cursor: pointer;">3. Status</div>
+                    <div class="step-pill" id="stepPill4" style="cursor: pointer;">4. Face Login & Vote</div>
                     <div class="step-pill" id="stepPill5">5. Receipt</div>
                 </div>
             </div>
@@ -63,23 +64,26 @@
                 </div>
 
                 <div class="alert alert-warning">
-                    ⚠️ <strong>Security Notice:</strong> Download your secret backup keyfile now. Lost secrets cannot be recovered or re-issued by anyone.
+                    ⚠️ <strong>Security Notice:</strong> Download your secret backup keyfile now. Lost secrets cannot be recovered or re-issued by anyone — even biometric login only unlocks the portal, not your local secret.
                 </div>
 
-                <div class="btn-group">
+                <input type="file" id="importBackupFile" accept=".json" class="hidden">
+                <div class="btn-group" style="display: flex; flex-wrap: wrap; gap: 10px;">
                     <button id="btnGenerateNewSecret" class="btn btn-outline">🎲 Generate New Secret</button>
                     <button id="btnDownloadBackup" class="btn btn-outline">📥 Download Backup</button>
-                    <button id="btnProceedToStep2" class="btn btn-primary">Proceed to Registration →</button>
+                    <button id="btnImportBackup" class="btn btn-outline">📂 Import Backup</button>
+                    <button id="btnCheckStatusShortcut" class="btn btn-outline">🔑 Returning Voter? Status / Vote</button>
+                    <button id="btnProceedToStep2" class="btn btn-primary" style="flex: 1;">Proceed to Registration →</button>
                 </div>
             </div>
 
-            <!-- STEP 2: Registration -->
+            <!-- STEP 2: Registration & Face Self-Enrollment (Option 2B) -->
             <div id="voterStep2" class="card card-glass hidden">
                 <div class="card-title">
-                    <h3>Step 2: Register Voter Commitment</h3>
-                    <span class="badge badge-purple">Eligibility Verification</span>
+                    <h3>Step 2: Register Commitment & Enroll Face</h3>
+                    <span class="badge badge-purple">Eligibility + Biometric Setup</span>
                 </div>
-                <p class="card-desc">Select an active election and submit your Poseidon commitment hash to the registrar.</p>
+                <p class="card-desc">Select an active election, enter your Voter ID, enroll your face samples, and submit your Poseidon commitment hash to the registrar.</p>
 
                 <form id="formRegisterVoter">
                     <div class="form-group">
@@ -94,36 +98,36 @@
                         <input type="text" id="voterIdentityInput" class="form-control" placeholder="e.g. STU-2026-9874" required>
                     </div>
 
-                    <!-- Optional Biometric Identity Verification Block -->
-                    <div class="face-verification-card" style="margin: 20px 0; padding: 16px; border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 12px; background: rgba(15, 23, 42, 0.4);">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                            <label style="font-weight: 600; font-size: 14px; margin: 0; color: #fff;">📸 Biometric Identity Verification (Optional)</label>
-                            <span class="badge badge-cyan" id="voterFaceBadge">Ephemeral Review</span>
+                    <!-- Biometric Self-Enrollment Block -->
+                    <div class="face-verification-card" style="margin: 20px 0; padding: 18px; border: 1px solid var(--border-color); border-radius: 14px; background: #f8fafc;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; flex-wrap: wrap;">
+                            <label style="font-weight: 700; font-size: 14px; margin: 0; color: var(--text-main);">📸 Biometric Self-Enrollment (Required to Vote)</label>
+                            <span class="badge badge-cyan" id="voterFaceBadge">5 Samples Needed</span>
                         </div>
-                        <p style="font-size: 12px; color: #94a3b8; margin-bottom: 12px; line-height: 1.4;">
-                            Capture your face to assist the administrator during eligibility verification. In compliance with ZK privacy (FR1.5), your face profile is strictly ephemeral and deleted immediately upon approval or rejection.
+                        <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.5;">
+                            Capture 5 face samples so you can verify your identity with live facial recognition before unlocking your ballot in Step 4. Your face embeddings remain isolated from your secret/commitment and are purged once the election closes.
                         </p>
 
                         <div id="voterWebcamSection" class="hidden">
-                            <div class="camera-box" style="max-width: 360px; height: 240px; margin: 10px auto; position: relative; border-radius: 12px; overflow: hidden; background: #000; border: 2px solid rgba(99, 102, 241, 0.4);">
-                                <video id="voterEnrollCam" autoplay muted playsinline style="width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1);"></video>
-                                <div class="face-reticle" style="position: absolute; width: 140px; height: 180px; border: 2px dashed rgba(255, 255, 255, 0.7); border-radius: 50% 50% 45% 45%; pointer-events: none; top: calc(50% - 90px); left: calc(50% - 70px);"></div>
+                            <div class="camera-box" style="max-width: 360px; height: 240px; margin: 10px auto;">
+                                <video id="voterEnrollCam" autoplay muted playsinline></video>
+                                <div class="face-reticle"></div>
                             </div>
-                            <div class="enroll-progress-container" style="width: 100%; height: 6px; background: rgba(255, 255, 255, 0.1); border-radius: 3px; overflow: hidden; margin: 8px 0;">
-                                <div id="voterEnrollProgressBar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #6366f1, #06b6d4); transition: width 0.3s ease;"></div>
+                            <div class="enroll-progress-container">
+                                <div id="voterEnrollProgressBar" class="enroll-progress-bar"></div>
                             </div>
-                            <p id="voterEnrollProgressText" style="font-size: 11px; color: #94a3b8; text-align: right; margin-bottom: 8px;">Ready to capture 5 photos</p>
+                            <p id="voterEnrollProgressText" class="progress-label">Ready to capture 5 photos</p>
                         </div>
 
-                        <div id="voterFaceStatus" class="alert alert-info hidden" style="font-size: 12px; padding: 8px 12px; margin-bottom: 10px;"></div>
+                        <div id="voterFaceStatus" class="status-feedback info hidden"></div>
 
-                        <div style="display: flex; gap: 8px;">
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                             <button type="button" id="btnToggleVoterCam" class="btn btn-sm btn-outline">📷 Enable Camera</button>
                             <button type="button" id="btnCaptureVoterSamples" class="btn btn-sm btn-primary hidden">📸 Capture 5 Face Samples</button>
                         </div>
                     </div>
 
-                    <button type="submit" id="btnSubmitRegistration" class="btn btn-primary btn-block">Submit Commitment for Approval</button>
+                    <button type="submit" id="btnSubmitRegistration" class="btn btn-primary btn-block">Enroll Biometrics & Submit Commitment →</button>
                 </form>
             </div>
 
@@ -146,41 +150,87 @@
                     </div>
                 </div>
 
-                <button id="btnRefreshVoterStatus" class="btn btn-outline btn-block">🔄 Refresh Approval Status</button>
+                <div class="btn-group" style="display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap;">
+                    <button id="btnRefreshVoterStatus" class="btn btn-outline" style="flex: 1;">🔄 Refresh Approval Status</button>
+                    <button id="btnGoToVoteGate" class="btn btn-primary hidden" style="flex: 1;">🔐 Proceed to Face Verification & Vote →</button>
+                </div>
             </div>
 
-            <!-- STEP 4: Cast ZK Vote -->
+            <!-- STEP 4: Face Verification Gate + Cast ZK Vote -->
             <div id="voterStep4" class="card card-glass hidden">
-                <div class="card-title">
-                    <h3>Step 4: Cast Anonymous Zero-Knowledge Vote</h3>
-                    <span class="badge badge-emerald">Dual-Track Proof Generation</span>
+                <!-- Sub-panel 4A: Biometric Verification Gate -->
+                <div id="voterFaceGate">
+                    <div class="card-title">
+                        <h3>Step 4: Verify Identity to Unlock Ballot</h3>
+                        <span class="badge badge-cyan">Biometric Gate</span>
+                    </div>
+                    <p class="card-desc">
+                        Confirm your enrolled identity with live facial recognition and eye-blink liveness before casting your anonymous zero-knowledge vote.
+                    </p>
+
+                    <div class="grid-2col" style="margin-bottom: 12px;">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label for="voterGateElectionSelect">Election Event</label>
+                            <select id="voterGateElectionSelect" class="form-control"></select>
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label for="voterGateIdentityInput">Voter Identity / ID</label>
+                            <input type="text" id="voterGateIdentityInput" class="form-control" placeholder="e.g. STU-2026-9874">
+                        </div>
+                    </div>
+
+                    <div class="camera-box" id="voterVerifyCamBox" style="max-width: 380px; height: 250px;">
+                        <video id="voterVerifyCam" autoplay muted playsinline></video>
+                        <div class="face-reticle"></div>
+                        <div class="scan-beam"></div>
+                    </div>
+
+                    <div id="voterVerifyFeedback" class="status-feedback info">
+                        <span>👁️ Align your face in the reticle and blink naturally during the scan.</span>
+                    </div>
+
+                    <div class="btn-group" style="display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap;">
+                        <button type="button" id="btnVoterRestartCam" class="btn btn-outline hidden">🔄 Restart Camera</button>
+                        <button type="button" id="btnVoterVerifyFace" class="btn btn-primary" style="flex: 1;">📸 Verify Face & Unlock Ballot</button>
+                    </div>
                 </div>
-                <p class="card-desc">Select your candidate choice and cryptographic proof scheme to encrypt and submit your vote.</p>
 
-                <form id="formCastVote">
-                    <label class="form-label">Select Candidate Choice:</label>
-                    <div class="candidates-grid" id="voterCandidatesGrid">
-                        <!-- Rendered Candidate Cards -->
+                <!-- Sub-panel 4B: Ballot (Hidden until live face check succeeds) -->
+                <div id="voterBallotContent" class="hidden">
+                    <div class="card-title">
+                        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                            <h3>Step 4: Cast Anonymous Zero-Knowledge Vote</h3>
+                            <span class="biometric-tag" id="voterBallotFaceBadge">🔐 Identity Verified</span>
+                        </div>
+                        <button type="button" id="btnLockVoterBallot" class="btn btn-outline btn-sm">🔒 Lock Ballot</button>
                     </div>
+                    <p class="card-desc">Select your candidate choice and cryptographic proof scheme. Your identity is never included in the vote payload.</p>
 
-                    <label class="form-label" style="margin-top: 20px;">Select Zero-Knowledge Proof Scheme:</label>
-                    <div class="scheme-grid">
-                        <label class="scheme-card selected" id="schemeGroth16">
-                            <input type="radio" name="proofScheme" value="0" checked hidden>
-                            <div class="scheme-title">Track 1: Classical Groth16</div>
-                            <div class="scheme-desc">snarkjs / circom Pairing Verification (Succinct & Fast)</div>
-                        </label>
-                        <label class="scheme-card" id="schemeLattice">
-                            <input type="radio" name="proofScheme" value="1" hidden>
-                            <div class="scheme-title">Track 2: Post-Quantum QRZ-KPA</div>
-                            <div class="scheme-desc">Lattice Ring Equation $\|z\|_\infty \le 6144$ (Quantum-Resistant)</div>
-                        </label>
-                    </div>
+                    <form id="formCastVote">
+                        <label class="form-label">Select Candidate Choice:</label>
+                        <div class="candidates-grid" id="voterCandidatesGrid">
+                            <!-- Rendered Candidate Cards -->
+                        </div>
 
-                    <button type="submit" id="btnSubmitVote" class="btn btn-success btn-block btn-lg" disabled>
-                        🔒 Encrypt Payload & Submit ZK Vote
-                    </button>
-                </form>
+                        <label class="form-label" style="margin-top: 20px;">Select Zero-Knowledge Proof Scheme:</label>
+                        <div class="scheme-grid">
+                            <label class="scheme-card selected" id="schemeGroth16">
+                                <input type="radio" name="proofScheme" value="0" checked hidden>
+                                <div class="scheme-title">Track 1: Classical Groth16</div>
+                                <div class="scheme-desc">snarkjs / circom Pairing Verification (Succinct & Fast)</div>
+                            </label>
+                            <label class="scheme-card" id="schemeLattice">
+                                <input type="radio" name="proofScheme" value="1" hidden>
+                                <div class="scheme-title">Track 2: Post-Quantum QRZ-KPA</div>
+                                <div class="scheme-desc">Lattice Ring Equation $\|z\|_\infty \le 6144$ (Quantum-Resistant)</div>
+                            </label>
+                        </div>
+
+                        <button type="submit" id="btnSubmitVote" class="btn btn-success btn-block btn-lg" disabled>
+                            🔒 Encrypt Payload & Submit ZK Vote
+                        </button>
+                    </form>
+                </div>
             </div>
 
             <!-- STEP 5: Receipt -->

@@ -757,3 +757,159 @@ body {
     from { opacity: 0; transform: translateY(6px); }
     to { opacity: 1; transform: translateY(0); }
 }
+
+/* ==========================================================================
+   Biometric 2FA & Face Recognition Gate Styles
+   ========================================================================== */
+
+.auth-gate-card {
+    max-width: 540px;
+    margin: 40px auto 60px auto;
+    background: var(--bg-card);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border-color);
+    border-radius: 20px;
+    padding: 32px;
+    box-shadow: 0 20px 40px -15px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(2, 132, 199, 0.08);
+    animation: fadeIn 0.3s ease-out;
+}
+
+.camera-box {
+    position: relative;
+    width: 100%;
+    max-width: 440px;
+    height: 290px;
+    margin: 18px auto;
+    background: #0f172a;
+    border-radius: 16px;
+    overflow: hidden;
+    border: 2px solid var(--border-color);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.camera-box video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+}
+
+.face-reticle {
+    position: absolute;
+    width: 175px;
+    height: 225px;
+    border: 2px dashed rgba(255, 255, 255, 0.8);
+    border-radius: 50% 50% 45% 45%;
+    pointer-events: none;
+    box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.35);
+    transition: border-color 0.3s ease;
+}
+
+.camera-box.scanning .face-reticle {
+    border-color: #0284c7;
+    animation: pulseReticle 1.5s infinite;
+}
+
+.scan-beam {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 4px;
+    background: linear-gradient(90deg, transparent, #0284c7, #7c3aed, transparent);
+    box-shadow: 0 0 16px rgba(2, 132, 199, 0.9);
+    display: none;
+    pointer-events: none;
+}
+
+.camera-box.scanning .scan-beam {
+    display: block;
+    animation: scanMotion 2s infinite ease-in-out;
+}
+
+@keyframes scanMotion {
+    0% { top: 12%; opacity: 0.3; }
+    50% { top: 85%; opacity: 1; }
+    100% { top: 12%; opacity: 0.3; }
+}
+
+@keyframes pulseReticle {
+    0%, 100% { transform: scale(1); opacity: 0.8; }
+    50% { transform: scale(1.03); opacity: 1; }
+}
+
+.status-feedback {
+    font-size: 13px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    margin: 14px 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    line-height: 1.45;
+}
+
+.status-feedback.info {
+    background: var(--primary-light);
+    color: var(--primary-hover);
+    border: 1px solid rgba(2, 132, 199, 0.25);
+}
+
+.status-feedback.success {
+    background: var(--emerald-light);
+    color: var(--emerald);
+    border: 1px solid rgba(5, 150, 105, 0.25);
+}
+
+.status-feedback.warning {
+    background: var(--gold-light);
+    color: #92400e;
+    border: 1px solid rgba(217, 119, 6, 0.25);
+}
+
+.status-feedback.error {
+    background: var(--danger-light);
+    color: var(--danger);
+    border: 1px solid rgba(220, 38, 38, 0.25);
+}
+
+.enroll-progress-container {
+    width: 100%;
+    height: 8px;
+    background: #e2e8f0;
+    border-radius: 999px;
+    overflow: hidden;
+    margin: 12px 0 6px 0;
+}
+
+.enroll-progress-bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--primary), var(--purple));
+    transition: width 0.35s ease;
+}
+
+.progress-label {
+    font-size: 12px;
+    color: var(--text-muted);
+    text-align: right;
+    margin-bottom: 8px;
+    font-family: var(--font-mono);
+}
+
+.biometric-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--emerald-light);
+    color: var(--emerald);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: 20px;
+    border: 1px solid rgba(5, 150, 105, 0.3);
+}
+

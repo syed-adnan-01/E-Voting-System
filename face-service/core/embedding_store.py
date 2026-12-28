@@ -198,6 +198,28 @@ def delete_profile(subject_id: str) -> bool:
     return True
 
 
+def delete_profiles_by_prefix(prefix: str) -> int:
+    """
+    Delete all face profiles whose subject_id starts with the given prefix
+    (e.g., purging election-scoped voter login profiles on election close).
+    """
+    if not prefix:
+        return 0
+
+    with _lock:
+        store = _load_store()
+        matching_keys = [k for k in store.keys() if k.startswith(prefix)]
+        if not matching_keys:
+            return 0
+        for key in matching_keys:
+            del store[key]
+        _save_store(store)
+        invalidate_cache()
+
+    logger.info(f"Deleted {len(matching_keys)} face profile(s) matching prefix '{prefix}'")
+    return len(matching_keys)
+
+
 def load_all_profiles() -> Dict[str, Any]:
     """Return all profiles with decrypted embeddings (cached in memory for high-performance 1:N matching)."""
     global _CACHE

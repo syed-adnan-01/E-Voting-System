@@ -1,7 +1,8 @@
 /**
- * PQ-ZKVote Voter Station — Client-Side Face Capture Helper (face-capture.js)
- * Enables optional ephemeral face enrollment during registration.
- * Computes deterministic short face_id = sha256(commitment).substring(0, 16).
+ * PQ-ZKVote Voter Station — Client-Side Face Capture & Biometric Auth Helper
+ * Handles:
+ *  - Optional/ephemeral commitment-scoped face enrollment (FR1.5 admin review)
+ *  - Option 2B election-scoped voter login enrollment & Step 4 verification gate
  */
 
 const VoterFaceCapture = (() => {
@@ -22,7 +23,6 @@ const VoterFaceCapture = (() => {
             const hashHex = hashArray.map(b => b.toString(16).padStart(2, "0")).join("");
             return hashHex.substring(0, 16);
         } catch (_) {
-            // Fallback for non-subtle crypto environments
             let hash = 0;
             const str = String(commitment);
             for (let i = 0; i < str.length; i++) {
@@ -40,26 +40,36 @@ const VoterFaceCapture = (() => {
      */
     async function startWebcam(videoEl) {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            throw new Error("Webcam is not supported on this browser device");
+            throw new Error("Webcam is not supported on this browser (requires localhost or HTTPS)");
         }
 
         stopWebcam(videoEl);
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-                width: { ideal: 640 },
-                height: { ideal: 480 },
-                facingMode: "user"
-            },
-            audio: false
-        });
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    width: { ideal: 640 },
+                    height: { ideal: 480 },
+                    facingMode: "user"
+                },
+                audio: false
+            });
 
-        _activeStream = stream;
-        videoEl.srcObject = stream;
-        videoEl.setAttribute("playsinline", "true");
-        videoEl.muted = true;
-        await videoEl.play();
-        return stream;
+            _activeStream = stream;
+            videoEl.srcObject = stream;
+            videoEl.setAttribute("playsinline", "true");
+            videoEl.muted = true;
+            await videoEl.play();
+            return stream;
+        } catch (err) {
+            if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+                throw new Error("Camera permission denied. Please allow camera access in browser settings.");
+            } else if (err.name === "NotFoundError" || err.name === "DevicesNotFoundError") {
+                throw new Error("No camera device found on this system.");
+            } else {
+                throw new Error("Unable to start camera: " + err.message);
+            }
+        }
     }
 
     /**
@@ -95,7 +105,7 @@ const VoterFaceCapture = (() => {
         const ctx = canvas.getContext("2d");
         ctx.drawImage(videoEl, 0, 0, width, height);
 
-        return canvas.toDataURL("image/jpeg", 0.92);
+        return canvas.toDataURL("image/jpeg", 0.88);
     }
 
     function sleep(ms) {
@@ -127,7 +137,33 @@ const VoterFaceCapture = (() => {
     }
 
     /**
-     * Submit captured face images to registrar for enrollment
+     * Capture a short live verification burst (~1.4s) for eye-blink anti-spoofing
+     * @param {HTMLVideoElement} videoEl
+     * @param {number} [count=6]
+     * @param {number} [intervalMs=280]
+     * @param {function} [onProgress]
+     * @returns {Promise<{ image: string, prev_image: string, frames: string[] }>}
+     */
+    async function captureVerificationBurst(videoEl, count = 6, intervalMs = 280, onProgress = null) {
+        const frames = [];
+        for (let i = 0; i < count; i++) {
+            if (onProgress) {
+                onProgress(i + 1, count);
+            }
+            frames.push(captureFrame(videoEl));
+            if (i < count - 1) {
+                await sleep(intervalMs);
+            }
+        }
+        return {
+            prev_image: frames[0],
+            image: frames[frames.length - 1],
+            frames
+        };
+    }
+
+    /**
+     * Submit captured face images to registrar for ephemeral FR1.5 review enrollment
      * @param {string} registrarUrl
      * @param {string} faceId
      * @param {string[]} images
@@ -141,12 +177,81 @@ const VoterFaceCapture = (() => {
         return await res.json();
     }
 
+    /**
+     * Option 2B: Enroll voter portal login biometric profile (election + voter_id scoped)
+     * @param {string} registrarUrl
+     * @param {string} electionId
+     * @param {string} voterId
+     * @param {string[]} images
+     */
+    async function enrollVoterAuthFace(registrarUrl, electionId, voterId, images) {
+        const res = await fetch(`${registrarUrl}/voter-auth/enroll`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ election_id: electionId, voter_id: voterId, images })
+        });
+        return await res.json();
+    }
+
+    /**
+     * Option 2B: Check whether voter portal biometric login profile is enrolled
+     * @param {string} registrarUrl
+     * @param {string} electionId
+     * @param {string} voterId
+     */
+    async function checkVoterAuthProfile(registrarUrl, electionId, voterId) {
+        try {
+            const res = await fetch(
+                `${registrarUrl}/voter-auth/profile/${encodeURIComponent(electionId)}/${encodeURIComponent(voterId)}`
+            );
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                return {
+                    enrolled: false,
+                    offline: data.offline !== undefined ? data.offline : res.status >= 500,
+                    error: data.error || `HTTP ${res.status}`
+                };
+            }
+            return data;
+        } catch (err) {
+            return {
+                enrolled: false,
+                offline: true,
+                error: "Unable to reach Registrar/Face service: " + err.message
+            };
+        }
+    }
+
+    /**
+     * Option 2B: Verify live voter face before unlocking Step 4 ballot
+     * @param {string} registrarUrl
+     * @param {{ electionId: string, voterId: string, image: string, prevImage?: string, frames?: string[] }} params
+     */
+    async function verifyVoterAuthFace(registrarUrl, { electionId, voterId, image, prevImage, frames }) {
+        const res = await fetch(`${registrarUrl}/voter-auth/verify`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                election_id: electionId,
+                voter_id: voterId,
+                image,
+                prev_image: prevImage,
+                frames
+            })
+        });
+        return await res.json();
+    }
+
     return {
         deriveFaceId,
         startWebcam,
         stopWebcam,
         captureFrame,
         captureEnrollmentBurst,
-        enrollVoterFace
+        captureVerificationBurst,
+        enrollVoterFace,
+        enrollVoterAuthFace,
+        checkVoterAuthProfile,
+        verifyVoterAuthFace
     };
 })();

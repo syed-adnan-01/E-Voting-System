@@ -24,6 +24,7 @@ from core.embedding_store import (
     save_profile,
     load_profile,
     delete_profile,
+    delete_profiles_by_prefix,
     profile_exists,
 )
 from core.quality import check_image_quality
@@ -250,3 +251,17 @@ async def delete_face_profile(subject_id: str):
     delete_profile(subject_id)
     logger.info(f"[{subject_id}] Face profile deleted")
     return {"success": True, "message": f"Face profile for {subject_id} deleted"}
+
+
+@router.delete(
+    "/profiles/prefix/{prefix}",
+    summary="Delete all face profiles matching a subject ID prefix",
+)
+async def delete_face_profiles_by_prefix(prefix: str):
+    """Removes all stored embeddings whose subject_id starts with `prefix`."""
+    deleted_count = delete_profiles_by_prefix(prefix)
+    return {
+        "success": True,
+        "prefix": prefix,
+        "deleted_count": deleted_count,
+    }
